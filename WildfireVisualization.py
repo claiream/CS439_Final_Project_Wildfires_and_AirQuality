@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 import matplotlib as mpl
-import geopandas
+import geopandas as gpd
 import matplotlib.pyplot as plt
 import argparse as ap
 from matplotlib.lines import Line2D
@@ -26,6 +26,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(self.main_widget)
 
         self.mpl_canvas = FigureCanvas(Figure(figsize=(14,8)))
+        self.ax = self.mpl_canvas.figure.subplots()
+
+               
 
         self.startbox = QtWidgets.QLineEdit()
         self.startbox.setPlaceholderText("Enter Start Date (MM/DD/YYYY)")
@@ -41,3 +44,27 @@ class WildfireWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.startbox,                            5, 3, 1, 2)
         layout.addWidget(QLabel('End Date'),                       6, 1, 1, 1)
         layout.addWidget(self.endbox,                              6, 3, 1, 2)
+
+        self.df =pd.read_parquet(filename)
+
+        #read in world map data
+        self.mapDf = gpd.read_file("./data/world.json")
+        self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
+        self.create_plot(self.df)
+
+    def create_plot(self, df):
+        self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=5)
+        self.ax.set_xlim(-170, -50)
+        self.ax.set_ylim(15, 75)
+        self.mpl_canvas.draw()
+
+        return self.plot
+
+if __name__ == "__main__":
+    app = QtWidgets.QApplication([])
+    window = WildfireWindow("./data/fire_clean.parquet")
+
+
+    window.show()
+    app.exec()
