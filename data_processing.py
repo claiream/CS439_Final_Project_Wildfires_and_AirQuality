@@ -1,0 +1,82 @@
+import pandas as pd
+from pathlib import Path
+import geopandas as gpd
+
+def fill_fips_from_coords(df_fire, counties_url="https://raw.githubusercontent.com/plotly/datasets/master/geojson-counties-fips.json"):
+    """Fill missing 'fips' values by finding which county each fire's coordinates fall in."""
+    df_fire = df_fire.copy()
+    counties = gpd.read_file(counties_url)[["id", "geometry"]].rename(columns={"id": "county_fips"})
+    counties = counties.set_crs("EPSG:4326", allow_override=True)
+
+    lat = pd.to_numeric(df_fire["Initial Latitude"], errors="coerce")
+    lon = pd.to_numeric(df_fire["Initial Longitude"], errors="coerce")
+    need = df_fire["fips"].isna() & lat.notna() & lon.notna()
+
+    pts = gpd.GeoDataFrame(
+        {"idx": df_fire.index[need]},
+        geometry=gpd.points_from_xy(lon[need], lat[need]),
+        crs="EPSG:4326",
+    )
+    joined = gpd.sjoin(pts, counties, how="left", predicate="within")
+    joined = joined.drop_duplicates(subset="idx").set_index("idx")
+
+    df_fire.loc[joined.index, "fips"] = joined["county_fips"]
+    return df_fire
+
+def add_fips(df_aqi, df_fire):
+    """Add a 5-digit 'fips' column to the AQI and fire dataframes so they can be joined."""
+    df_aqi = df_aqi.copy()
+    df_fire = df_fire.copy()
+
+    # AQI: state (2 digits) + county (3 digits)
+    df_aqi["fips"] = (
+        df_aqi["State Code"].astype(str).str.zfill(2)
+        + df_aqi["County Code"].astype(str).str.zfill(3)
+    )
+
+    # Fire: POO Fips may load as a float or int, so convert to a padded string.
+    # Blank or invalid values stay missing and just won't join.
+    fips_num = pd.to_numeric(df_fire["POO Fips"], errors="coerce").astype("Int64")
+    df_fire["fips"] = fips_num.astype(str).str.zfill(5)
+    df_fire.loc[fips_num.isna(), "fips"] = pd.NA
+
+    return df_aqi, df_fire
+
+def load_data():
+    # read in the air quality files and combine them into one big dataframe
+    files = sorted(Path("data/daily_aqi_by_county_all").glob("daily_aqi_by_county_*.csv"))
+
+    airQuality = pd.concat(
+        (pd.read_csv(f, dtype={"State Code": str, "County Code": str}) for f in files),
+        ignore_index=True,
+    )
+
+    # read in wildfire data from parquet
+    wildfires = pd.read_parquet("data/fire_occurrence.parquet")
+
+    # add a 5-digit fips column to both
+    airQuality, wildfires = add_fips(airQuality, wildfires)
+    #if there is no county only coords, still create fips but we need to use geojson instead
+    wildfires = fill_fips_from_coords(wildfires)
+
+    #see how many fires still do not have fips
+    #print("still missing FIPS:", wildfires["fips"].isna().sum())
+    #only 771!
+    return airQuality, wildfires
+
+def save_clean():
+    """Run the slow cleaning once and save the results for fast loading later."""
+    airQuality, wildfires = load_data()
+    airQuality.to_parquet("data/aqi_clean.parquet", compression="zstd")
+    wildfires.to_parquet("data/fire_clean.parquet", compression="zstd")
+
+
+def load_clean():
+    """Fast loader: reads the already-cleaned files."""
+    airQuality = pd.read_parquet("data/aqi_clean.parquet")
+    wildfires = pd.read_parquet("data/fire_clean.parquet")
+    return airQuality, wildfires
+
+if __name__ == '__main__':
+    save_clean()
+    
