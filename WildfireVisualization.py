@@ -28,28 +28,37 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.mpl_canvas = FigureCanvas(Figure(figsize=(14,8)))
         self.ax = self.mpl_canvas.figure.subplots()
 
-               
+        #read in wildfire data frame
+        self.df =pd.read_parquet(filename)
+
+        #read in world map data
+        self.mapDf = gpd.read_file("./data/world.json")
+        self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
+
+        #create slider
+        self.fireSize = QSlider(self.main_widget)
+        self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
+        self.fireSize.setMinimum(int(self.df["Incident Size"].min()))
+        self.fireSize.setMaximum(int(self.df["Incident Size"].max()))
 
         self.startbox = QtWidgets.QLineEdit()
         self.startbox.setPlaceholderText("Enter Start Date (MM/DD/YYYY)")
 
         self.endbox = QtWidgets.QLineEdit()
         self.endbox.setPlaceholderText("Enter End Date (MM/DD/YYYY)")
-
+ 
 
         layout = QGridLayout(self.main_widget)
         layout.addWidget(NavigationToolbar(self.mpl_canvas, self), 0, 0, 1, 6)
         layout.addWidget(self.mpl_canvas,                          1, 0, 4, 6)
-        layout.addWidget(QLabel('Start Date'),                     5, 1, 1, 1)
-        layout.addWidget(self.startbox,                            5, 3, 1, 2)
-        layout.addWidget(QLabel('End Date'),                       6, 1, 1, 1)
-        layout.addWidget(self.endbox,                              6, 3, 1, 2)
+        layout.addWidget(QLabel('Min Fire Size (acres)'),          5, 1, 1, 1)
+        layout.addWidget(self.fireSize,                            5, 3, 1, 2)
+        layout.addWidget(QLabel('Start Date'),                     6, 1, 1, 1)
+        layout.addWidget(self.startbox,                            6, 3, 1, 2)
+        layout.addWidget(QLabel('End Date'),                       7, 1, 1, 1)
+        layout.addWidget(self.endbox,                              7, 3, 1, 2)
 
-        self.df =pd.read_parquet(filename)
-
-        #read in world map data
-        self.mapDf = gpd.read_file("./data/world.json")
-        self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
+        
         self.create_plot(self.df)
 
     def create_plot(self, df):
