@@ -4,10 +4,8 @@ import matplotlib as mpl
 import geopandas
 import matplotlib.pyplot as plt
 import argparse as ap
-import legend
 from matplotlib.lines import Line2D
 import matplotlib.colors as mcolors
-import sys
 
 from matplotlib.backends.backend_qtagg import FigureCanvas
 from matplotlib.backends.backend_qtagg import \
