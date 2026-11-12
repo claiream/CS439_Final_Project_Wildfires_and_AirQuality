@@ -40,6 +40,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
         self.fireSize.setMinimum(int(self.df["Incident Size"].min()))
         self.fireSize.setMaximum(int(self.df["Incident Size"].max()))
+        self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
         self.startbox.setPlaceholderText("Enter Start Date (MM/DD/YYYY)")
@@ -52,13 +53,14 @@ class WildfireWindow(QtWidgets.QMainWindow):
         layout.addWidget(NavigationToolbar(self.mpl_canvas, self), 0, 0, 1, 6)
         layout.addWidget(self.mpl_canvas,                          1, 0, 4, 6)
         layout.addWidget(QLabel('Min Fire Size (acres)'),          5, 1, 1, 1)
+        layout.addWidget(self.fireSizeLabel,                       5, 5, 1, 1)
         layout.addWidget(self.fireSize,                            5, 3, 1, 2)
         layout.addWidget(QLabel('Start Date'),                     6, 1, 1, 1)
         layout.addWidget(self.startbox,                            6, 3, 1, 2)
         layout.addWidget(QLabel('End Date'),                       7, 1, 1, 1)
         layout.addWidget(self.endbox,                              7, 3, 1, 2)
 
-        
+        self.fireSize.valueChanged.connect(self.update_data)
         self.create_plot(self.df)
 
     def create_plot(self, df):
@@ -69,6 +71,13 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.mpl_canvas.draw()
 
         return self.plot
+
+    def update_data(self, value):
+        self.fireSizeLabel.setText(f"{value:,}")
+        filtered = self.df[self.df["Incident Size"] >= value]
+        # swap point positions instead of clearing the axes
+        self.plot.set_offsets(filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
+        self.mpl_canvas.draw_idle()
 
 if __name__ == "__main__":
     app = QtWidgets.QApplication([])
