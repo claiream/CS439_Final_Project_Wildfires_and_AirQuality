@@ -1,6 +1,7 @@
 import pandas as pd
 from pathlib import Path
 import geopandas as gpd
+import sys
 
 def fill_fips_from_coords(df_fire, counties_url="https://raw.githubusercontent.com/plotly/datasets/master/geojson-counties-fips.json"):
     """Fill missing 'fips' values by finding which county each fire's coordinates fall in."""
@@ -58,6 +59,19 @@ def load_data():
     airQuality, wildfires = add_fips(airQuality, wildfires)
     #if there is no county only coords, still create fips but we need to use geojson instead
     wildfires = fill_fips_from_coords(wildfires)
+
+    #remove and clean wildfire data more
+    #print(wildfires.head())
+    #print(wildfires.columns.tolist())
+    #drop cols that are completely empty (first Nans then 0s)
+    wildfires = wildfires.dropna(axis=1, how="all")
+    wildfires = wildfires.loc[:, ~(wildfires == 0).all()]
+    #filter to make sure it wasn't a controlled fire
+    wildfires = wildfires[wildfires["Incident Type Category"].isin(["WF"])]
+    #print(wildfires.head())
+    
+    #print(wildfires.columns.tolist())
+    
 
     #see how many fires still do not have fips
     #print("still missing FIPS:", wildfires["fips"].isna().sum())
