@@ -31,6 +31,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         #read in wildfire data frame
         self.df =pd.read_parquet(filename)
+        #changes column to DateTime and drops the time part
         self.df['Fire Discovery Date Time'] = pd.to_datetime(self.df['Fire Discovery Date Time'],
                                                              format='%m/%d/%Y %H:%M:%S %p').dt.normalize()
 
@@ -82,10 +83,11 @@ class WildfireWindow(QtWidgets.QMainWindow):
     def update_data(self, value):
         self.fireSizeLabel.setText(f"{value:,}")
         filtered = self.df[self.df["Incident Size"] >= value]
-
+        #only works if both the start date and end date have a value
         if bool(self.startbox.text()) & bool(self.endbox.text()):
             startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
             endDate = datetime.strptime(self.endbox.text(), "%Y-%m-%d")
+            #filters the data on that range to only include those value
             filtered = filtered[(filtered['Fire Discovery Date Time'] >= startDate) & 
                                 (filtered['Fire Discovery Date Time'] <= endDate)]
         # swap point positions instead of clearing the axes
