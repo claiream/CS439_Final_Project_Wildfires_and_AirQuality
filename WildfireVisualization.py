@@ -45,17 +45,20 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #changes column to DateTime and drops the time part
         self.df['Fire Discovery Date Time'] = pd.to_datetime(self.df['Fire Discovery Date Time'],
                                                              format='%m/%d/%Y %H:%M:%S %p').dt.normalize()
+        #subsets data to at least 1 acre to improve runtime
+        #MASSIVELY helps (still slow when slider is around 1)
         self.df = self.df[self.df['Calculated Acres'] >=1]
 
-        #read in world map data
-        self.mapDf = gpd.read_file("./data/world.json")
-        self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
+        #read in county map data
+        self.mapDf = gpd.read_file("https://raw.githubusercontent.com/holtzy/The-Python-Graph-Gallery/master/static/data/US-counties.geojson")
+        #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
-        #create slider
+        #create slider, adds min, max, and beginning values
         self.fireSize = QSlider(self.main_widget)
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
         self.fireSize.setMinimum(int(self.df["Incident Size"].min()))
         self.fireSize.setMaximum(int(self.df["Incident Size"].max()))
+        self.fireSize.setValue(5000)
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
@@ -91,6 +94,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
         self.mpl_canvas.draw()
+        #adds legend using legend file from class
         size_legend = legend.SizeLegend(self.df['Calculated Acres'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
         self.ax.add_artist(size_legend.size_legend)
         return self.plot
