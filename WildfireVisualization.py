@@ -7,6 +7,7 @@ import argparse as ap
 from matplotlib.lines import Line2D
 import matplotlib.colors as mcolors
 from datetime import datetime
+import legend
 
 from matplotlib.backends.backend_qtagg import FigureCanvas
 from matplotlib.backends.backend_qtagg import \
@@ -90,7 +91,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
         self.mpl_canvas.draw()
-
+        size_legend = legend.SizeLegend(self.df['Calculated Acres'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
+        self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
     def update_data(self, value):
