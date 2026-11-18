@@ -20,6 +20,16 @@ from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel
 from geographiclib.geodesic import Geodesic
 
 
+def normalization(v, minval, maxval):
+    v = np.asarray(v, dtype=float)
+    v = np.log1p(np.clip(v, 0, None))
+    vmin, vmax = np.nanmin(v), np.nanmax(v)
+    if vmax == vmin:
+        return np.full_like(v, (minval + maxval) / 2)
+    out = minval + (maxval - minval) * (v - vmin) / (vmax - vmin)
+    return np.nan_to_num(out, nan=minval)
+
+
 class WildfireWindow(QtWidgets.QMainWindow):
     def __init__(self, filename):
         super().__init__()
@@ -34,6 +44,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #changes column to DateTime and drops the time part
         self.df['Fire Discovery Date Time'] = pd.to_datetime(self.df['Fire Discovery Date Time'],
                                                              format='%m/%d/%Y %H:%M:%S %p').dt.normalize()
+        self.df = self.df[self.df['Calculated Acres'] >=1]
 
         #read in world map data
         self.mapDf = gpd.read_file("./data/world.json")
@@ -73,7 +84,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
     def create_plot(self, df):
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
-        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=5)
+        #normalizing values
+        s_norm = normalization(df['Calculated Acres'],5, 285)
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5, color='orange')
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
         self.mpl_canvas.draw()
