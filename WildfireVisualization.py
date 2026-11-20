@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import argparse as ap
 from matplotlib.lines import Line2D
 import matplotlib.colors as mcolors
+from datetime import datetime
 
 from matplotlib.backends.backend_qtagg import FigureCanvas
 from matplotlib.backends.backend_qtagg import \
@@ -76,6 +77,10 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #add avg aqi per fire into df
         self.fireDf = add_avg_aqi(self.fireDf, self.aqiDf)
 
+        #changes column to DateTime and drops the time part
+        self.fireDf['Fire Discovery Date Time'] = pd.to_datetime(self.fireDf['Fire Discovery Date Time'],
+                                                             format='%m/%d/%Y %H:%M:%S %p').dt.normalize()
+
         #read in world map data
         self.mapDf = gpd.read_file("./data/world.json")
         self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
@@ -88,10 +93,12 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
-        self.startbox.setPlaceholderText("Enter Start Date (MM/DD/YYYY)")
+        self.startbox.setPlaceholderText("Enter Start Date (YYYY-MM-DD)")
 
         self.endbox = QtWidgets.QLineEdit()
-        self.endbox.setPlaceholderText("Enter End Date (MM/DD/YYYY)")
+        self.endbox.setPlaceholderText("Enter End Date (YYYY-MM-DD)")
+
+        self.dateButton = QtWidgets.QPushButton('Submit Date Range')
  
 
         layout = QGridLayout(self.main_widget)
@@ -104,8 +111,11 @@ class WildfireWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.startbox,                            6, 3, 1, 2)
         layout.addWidget(QLabel('End Date'),                       7, 1, 1, 1)
         layout.addWidget(self.endbox,                              7, 3, 1, 2)
+        layout.addWidget(self.dateButton,                          7, 5, 1, 1)
 
         self.fireSize.valueChanged.connect(self.update_data)
+
+        self.dateButton.clicked.connect(self.update_data)
         self.create_plot(self.fireDf)
 
     def create_plot(self, df):
@@ -127,6 +137,13 @@ class WildfireWindow(QtWidgets.QMainWindow):
     def update_data(self, value):
         self.fireSizeLabel.setText(f"{value:,}")
         filtered = self.fireDf[self.fireDf["Incident Size"] >= value]
+        #only works if both the start date and end date have a value
+        if bool(self.startbox.text()) & bool(self.endbox.text()):
+            startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
+            endDate = datetime.strptime(self.endbox.text(), "%Y-%m-%d")
+            #filters the data on that range to only include those value
+            filtered = filtered[(filtered['Fire Discovery Date Time'] >= startDate) & 
+                                (filtered['Fire Discovery Date Time'] <= endDate)]
         # swap point positions instead of clearing the axes
         self.plot.set_offsets(filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
         self.plot.set_array(filtered["avg_aqi"].to_numpy())

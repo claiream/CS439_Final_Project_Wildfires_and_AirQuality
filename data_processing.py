@@ -43,6 +43,23 @@ def add_fips(df_aqi, df_fire):
 
     return df_aqi, df_fire
 
+def add_aqi_change(df_aqi, window="30D", min_readings=5):
+    # Add AQI change relative to the county's trailing median (past readings only).
+    df = df_aqi.copy()
+    df["Date"] = pd.to_datetime(df["Date"])
+    df = df.sort_values(["fips", "Date"])
+
+    # median of the previous 30 days, excluding the current day (closed="left")
+    baseline = (df.set_index("Date").groupby("fips")["AQI"].rolling(window, closed="left", min_periods=min_readings).median())
+
+    df["baseline_aqi"] = baseline.to_numpy()  # same order, df is sorted by fips, then Date
+
+    df["aqi_change"] = df["AQI"] - df["baseline_aqi"]
+
+    # percent change from baseline
+    df["aqi_pct_change"] = df["aqi_change"] / df["baseline_aqi"] * 100
+    return df
+
 def load_data():
     # read in the air quality files and combine them into one big dataframe
     files = sorted(Path("data/daily_aqi_by_county_all").glob("daily_aqi_by_county_*.csv"))
@@ -57,6 +74,8 @@ def load_data():
 
     # add a 5-digit fips column to both
     airQuality, wildfires = add_fips(airQuality, wildfires)
+    # add a column for the change in AQI since the previous reading in the same county
+    airQuality = add_aqi_change(airQuality) 
     #if there is no county only coords, still create fips but we need to use geojson instead
     wildfires = fill_fips_from_coords(wildfires)
 
