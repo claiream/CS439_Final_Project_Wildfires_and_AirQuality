@@ -19,8 +19,50 @@ from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel
 from geographiclib.geodesic import Geodesic
 
 
+def add_avg_aqi(fireDf, aqiDf):
+    fireDf = fireDf.copy()
+    aqi = aqiDf.copy()
+
+    fireDf["fips"] = fireDf["fips"].astype(str).str.zfill(5)
+    aqi["fips"] = aqi["fips"].astype(str).str.zfill(5)
+    aqi["Date"] = pd.to_datetime(aqi["Date"])
+
+    fmt = "%m/%d/%Y %I:%M:%S %p"
+    fireDf["Start"] = pd.to_datetime(fireDf["Fire Discovery Date Time"], format=fmt, errors="coerce").dt.normalize()
+    fireDf["End"] = pd.to_datetime(fireDf["Containment Date Time"], format=fmt, errors="coerce").dt.normalize()
+    fireDf.loc[fireDf["End"] < fireDf["Start"], "End"] = pd.NaT
+
+    # one AQI value per county per day, with running totals per county
+    daily = (aqi.groupby(["fips", "Date"], as_index=False)["AQI"].mean()
+                .sort_values("Date"))
+    g = daily.groupby("fips")
+    daily["cum_sum"] = g["AQI"].cumsum()
+    daily["cum_n"] = g.cumcount() + 1
+    daily = daily[["fips", "Date", "cum_sum", "cum_n"]]
+
+    valid = fireDf["Start"].notna() & fireDf["End"].notna()
+    left = (fireDf.loc[valid, ["fips", "Start", "End"]]
+            .rename_axis("fire_id").reset_index())
+    left["Before"] = left["Start"] - pd.Timedelta(days=1)
+
+    # running totals as of the End date, and as of the day before Start
+    at_end = (pd.merge_asof(left.sort_values("End"), daily,
+                            left_on="End", right_on="Date",
+                            by="fips", direction="backward")
+              .set_index("fire_id"))
+    at_start = (pd.merge_asof(left.sort_values("Before"), daily,
+                              left_on="Before", right_on="Date",
+                              by="fips", direction="backward")
+                .set_index("fire_id"))
+
+    n = at_end["cum_n"].fillna(0) - at_start["cum_n"].reindex(at_end.index).fillna(0)
+    total = at_end["cum_sum"].fillna(0) - at_start["cum_sum"].reindex(at_end.index).fillna(0)
+
+    fireDf["avg_aqi"] = (total / n).where(n > 0)
+    return fireDf
+
 class WildfireWindow(QtWidgets.QMainWindow):
-    def __init__(self, filename):
+    def __init__(self, filename1, filename2):
         super().__init__()
         self.main_widget = QtWidgets.QWidget()
         self.setCentralWidget(self.main_widget)
@@ -29,7 +71,10 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax = self.mpl_canvas.figure.subplots()
 
         #read in wildfire data frame
-        self.df =pd.read_parquet(filename)
+        self.fireDf =pd.read_parquet(filename1)
+        self.aqiDf = pd.read_parquet(filename2)
+        #add avg aqi per fire into df
+        self.fireDf = add_avg_aqi(self.fireDf, self.aqiDf)
 
         #read in world map data
         self.mapDf = gpd.read_file("./data/world.json")
@@ -38,8 +83,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #create slider
         self.fireSize = QSlider(self.main_widget)
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
-        self.fireSize.setMinimum(int(self.df["Incident Size"].min()))
-        self.fireSize.setMaximum(int(self.df["Incident Size"].max()))
+        self.fireSize.setMinimum(int(self.fireDf["Incident Size"].min()))
+        self.fireSize.setMaximum(int(self.fireDf["Incident Size"].max()))
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
@@ -61,11 +106,18 @@ class WildfireWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.endbox,                              7, 3, 1, 2)
 
         self.fireSize.valueChanged.connect(self.update_data)
-        self.create_plot(self.df)
+        self.create_plot(self.fireDf)
 
     def create_plot(self, df):
+        aqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"])
+        aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
+
+
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
-        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=5)
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"],
+                                c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm, s=5)
+        self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
+    
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
         self.mpl_canvas.draw()
@@ -74,15 +126,15 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
     def update_data(self, value):
         self.fireSizeLabel.setText(f"{value:,}")
-        filtered = self.df[self.df["Incident Size"] >= value]
+        filtered = self.fireDf[self.fireDf["Incident Size"] >= value]
         # swap point positions instead of clearing the axes
         self.plot.set_offsets(filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
+        self.plot.set_array(filtered["avg_aqi"].to_numpy())
         self.mpl_canvas.draw_idle()
 
 if __name__ == "__main__":
     app = QtWidgets.QApplication([])
-    window = WildfireWindow("./data/fire_clean.parquet")
-
+    window = WildfireWindow("./data/fire_clean.parquet", "./data/aqi_clean.parquet")
 
     window.show()
     app.exec()
