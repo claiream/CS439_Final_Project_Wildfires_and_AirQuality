@@ -7,6 +7,7 @@ import argparse as ap
 from matplotlib.lines import Line2D
 import matplotlib.colors as mcolors
 from datetime import datetime
+import legend
 
 from matplotlib.backends.backend_qtagg import FigureCanvas
 from matplotlib.backends.backend_qtagg import \
@@ -19,6 +20,15 @@ from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel
 
 from geographiclib.geodesic import Geodesic
 
+
+def normalization(v, minval, maxval):
+    v = np.asarray(v, dtype=float)
+    v = np.log1p(np.clip(v, 0, None))
+    vmin, vmax = np.nanmin(v), np.nanmax(v)
+    if vmax == vmin:
+        return np.full_like(v, (minval + maxval) / 2)
+    out = minval + (maxval - minval) * (v - vmin) / (vmax - vmin)
+    return np.nan_to_num(out, nan=minval)
 
 def add_avg_aqi(fireDf, aqiDf):
     fireDf = fireDf.copy()
@@ -80,16 +90,20 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #changes column to DateTime and drops the time part
         self.fireDf['Fire Discovery Date Time'] = pd.to_datetime(self.fireDf['Fire Discovery Date Time'],
                                                              format='%m/%d/%Y %H:%M:%S %p').dt.normalize()
+        #subsets data to at least 1 acre to improve runtime
+        #MASSIVELY helps (still slow when slider is around 1)
+        self.df = self.df[self.df['Calculated Acres'] >=1]
 
-        #read in world map data
-        self.mapDf = gpd.read_file("./data/world.json")
-        self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
+        #read in county map data
+        self.mapDf = gpd.read_file("https://raw.githubusercontent.com/holtzy/The-Python-Graph-Gallery/master/static/data/US-counties.geojson")
+        #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
-        #create slider
+        #create slider, adds min, max, and beginning values
         self.fireSize = QSlider(self.main_widget)
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
-        self.fireSize.setMinimum(int(self.fireDf["Incident Size"].min()))
-        self.fireSize.setMaximum(int(self.fireDf["Incident Size"].max()))
+        self.fireSize.setMinimum(int(self.df["Incident Size"].min()))
+        self.fireSize.setMaximum(int(self.df["Incident Size"].max()))
+        self.fireSize.setValue(5000)
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
@@ -124,6 +138,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
 
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
+        #normalizing values
+        s_norm = normalization(df['Calculated Acres'],5, 285)
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5, color='orange')
         self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"],
                                 c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm, s=5)
         self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
@@ -131,7 +148,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
         self.mpl_canvas.draw()
-
+        #adds legend using legend file from class
+        size_legend = legend.SizeLegend(self.df['Calculated Acres'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
+        self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
     def update_data(self, value):
