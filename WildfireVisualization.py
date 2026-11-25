@@ -95,14 +95,14 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireDf = self.fireDf[self.fireDf['Calculated Acres'] >=1]
 
         #read in county map data
-        self.mapDf = gpd.read_file("https://raw.githubusercontent.com/holtzy/The-Python-Graph-Gallery/master/static/data/US-counties.geojson")
+        self.mapDf = gpd.read_file("./data/US-counties.geojson")
         #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
         #create slider, adds min, max, and beginning values
         self.fireSize = QSlider(self.main_widget)
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
-        self.fireSize.setMinimum(int(self.df["Incident Size"].min()))
-        self.fireSize.setMaximum(int(self.df["Incident Size"].max()))
+        self.fireSize.setMinimum(int(self.fireDf["Incident Size"].min()))
+        self.fireSize.setMaximum(int(self.fireDf["Incident Size"].max()))
         self.fireSize.setValue(5000)
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
@@ -148,7 +148,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax.set_ylim(15, 75)
         self.mpl_canvas.draw()
         #adds legend using legend file from class
-        size_legend = legend.SizeLegend(self.df['Calculated Acres'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
+        size_legend = legend.SizeLegend(df['Calculated Acres'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
         self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
