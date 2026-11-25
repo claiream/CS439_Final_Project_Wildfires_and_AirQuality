@@ -140,8 +140,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
         #normalizing values
         s_norm = normalization(df['Calculated Acres'],5, 285)
-        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5, color='orange')
-        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"],
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5,
                                 c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm, s=5)
         self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
     
