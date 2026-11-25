@@ -92,7 +92,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
                                                              format='%m/%d/%Y %H:%M:%S %p').dt.normalize()
         #subsets data to at least 1 acre to improve runtime
         #MASSIVELY helps (still slow when slider is around 1)
-        self.df = self.df[self.df['Calculated Acres'] >=1]
+        self.fireDf = self.fireDf[self.fireDf['Calculated Acres'] >=1]
 
         #read in county map data
         self.mapDf = gpd.read_file("https://raw.githubusercontent.com/holtzy/The-Python-Graph-Gallery/master/static/data/US-counties.geojson")
