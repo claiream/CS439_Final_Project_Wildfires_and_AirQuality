@@ -141,7 +141,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #normalizing values
         s_norm = normalization(df['Calculated Acres'],5, 285)
         self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5,
-                                c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm, s=5)
+                                c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm)
         self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
     
         self.ax.set_xlim(-170, -50)
