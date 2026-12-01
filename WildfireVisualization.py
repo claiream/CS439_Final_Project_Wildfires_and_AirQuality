@@ -133,7 +133,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.create_plot(self.fireDf)
 
     def create_plot(self, df):
-        aqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"])
+        aqi_cmap = mcolors.ListedColormap(["maroon", "purple", "red", "orange", "yellow", "green"]) 
         aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
 
 
@@ -146,6 +146,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
     
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
+        self.ax.xaxis.set_visible(False)
+        self.ax.yaxis.set_visible(False)
         self.mpl_canvas.draw()
         #adds legend using legend file from class
         size_legend = legend.SizeLegend(df['Calculated Acres'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
