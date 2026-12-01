@@ -92,7 +92,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
                                                              format='%m/%d/%Y %H:%M:%S %p').dt.normalize()
         #subsets data to at least 1 acre to improve runtime
         #MASSIVELY helps (still slow when slider is around 1)
-        self.fireDf = self.fireDf[self.fireDf['Calculated Acres'] >=1]
+        self.fireDf = self.fireDf[self.fireDf['Incident Size'] >=1]
 
         #read in county map data
         self.mapDf = gpd.read_file("./data/US-counties.geojson")
@@ -133,22 +133,24 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.create_plot(self.fireDf)
 
     def create_plot(self, df):
-        aqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"])
+        aqi_cmap = mcolors.ListedColormap(["maroon", "purple", "red", "orange", "yellow", "green"]) 
         aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
 
 
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
         #normalizing values
-        s_norm = normalization(df['Calculated Acres'],5, 285)
+        s_norm = normalization(df['Incident Size'],5, 285)
         self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5,
                                 c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm)
         self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
     
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
+        self.ax.xaxis.set_visible(False)
+        self.ax.yaxis.set_visible(False)
         self.mpl_canvas.draw()
         #adds legend using legend file from class
-        size_legend = legend.SizeLegend(df['Calculated Acres'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
+        size_legend = legend.SizeLegend(df['Incident Size'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
         self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
