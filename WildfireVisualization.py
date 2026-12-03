@@ -16,7 +16,7 @@ from matplotlib.backends.backend_qtagg import \
 from matplotlib.figure import Figure
 
 from PyQt6 import QtCore, QtWidgets
-from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel
+from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel, QTableWidget
 
 from geographiclib.geodesic import Geodesic
 
@@ -75,11 +75,10 @@ def add_avg_aqi(fireDf, aqiDf):
 class WildfireWindow(QtWidgets.QMainWindow):
     def __init__(self, filename1, filename2):
         super().__init__()
-        self.main_widget = QtWidgets.QWidget()
-        self.setCentralWidget(self.main_widget)
-
-        self.mpl_canvas = FigureCanvas(Figure(figsize=(14,8)))
-        self.ax = self.mpl_canvas.figure.subplots()
+        #self.main_widget = QtWidgets.QWidget()
+        self.tabs = QtWidgets.QTabWidget()
+        self.setCentralWidget(self.tabs)
+        
 
         #read in wildfire data frame
         self.fireDf =pd.read_parquet(filename1)
@@ -98,8 +97,20 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.mapDf = gpd.read_file("./data/US-counties.geojson")
         #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
+        self.create_map_tab()
+        self.tabs.addTab(self.map_tab, "Base Map")
+
+        self.create_clp_tab()
+        self.tabs.addTab(self.clp_tab, "Choropleth and Line Plot")
+
+    def create_map_tab(self):
+        self.map_tab = QtWidgets.QWidget()
+
+        self.mpl_canvas = FigureCanvas(Figure(figsize=(14,8)))
+        self.ax = self.mpl_canvas.figure.subplots()
+
         #create slider, adds min, max, and beginning values
-        self.fireSize = QSlider(self.main_widget)
+        self.fireSize = QSlider(self.map_tab)
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
         self.fireSize.setMinimum(int(self.fireDf["Incident Size"].min()))
         self.fireSize.setMaximum(int(self.fireDf["Incident Size"].max()))
@@ -115,7 +126,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.dateButton = QtWidgets.QPushButton('Submit Date Range')
  
 
-        layout = QGridLayout(self.main_widget)
+        layout = QGridLayout(self.map_tab)
         layout.addWidget(NavigationToolbar(self.mpl_canvas, self), 0, 0, 1, 6)
         layout.addWidget(self.mpl_canvas,                          1, 0, 4, 6)
         layout.addWidget(QLabel('Min Fire Size (acres)'),          5, 1, 1, 1)
@@ -131,6 +142,16 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         self.dateButton.clicked.connect(self.update_data)
         self.create_plot(self.fireDf)
+
+    def create_clp_tab(self):
+        self.clp_tab = QtWidgets.QWidget()
+        layout = QGridLayout(self.clp_tab)
+        layout.addWidget(QLabel('YAY TAB 2 IS HERE'),    0,0,1,1)
+
+        
+
+
+
 
     def create_plot(self, df):
         aqi_cmap = mcolors.ListedColormap(["maroon", "purple", "red", "orange", "yellow", "green"]) 
@@ -154,9 +175,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
-    def update_data(self, value):
-        self.fireSizeLabel.setText(f"{value:,}")
-        filtered = self.fireDf[self.fireDf["Incident Size"] >= value]
+    def update_data(self):
+        self.fireSizeLabel.setText(f"{self.fireSize.value():,}")
+        filtered = self.fireDf[self.fireDf["Incident Size"] >= self.fireSize.value()]
         #only works if both the start date and end date have a value
         if bool(self.startbox.text()) & bool(self.endbox.text()):
             startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
