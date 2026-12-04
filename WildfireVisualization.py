@@ -92,6 +92,10 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #subsets data to at least 1 acre to improve runtime
         #MASSIVELY helps (still slow when slider is around 1)
         self.fireDf = self.fireDf[self.fireDf['Incident Size'] >=1]
+        self.fireDf = self.fireDf.dropna(subset=['avg_aqi'])
+
+        #adding the marker size to each wildfire so the sizes stay consistent when filtering
+        self.fireDf["Marker Size"] = normalization(self.fireDf["Incident Size"], 5, 285)
 
         #read in county map data
         self.mapDf = gpd.read_file("./data/US-counties.geojson")
@@ -99,9 +103,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         self.create_map_tab()
         self.tabs.addTab(self.map_tab, "Base Map")
+        self.clp_tab = None
 
-        self.create_clp_tab()
-        self.tabs.addTab(self.clp_tab, "Choropleth and Line Plot")
+
 
     def create_map_tab(self):
         self.map_tab = QtWidgets.QWidget()
@@ -114,7 +118,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
         self.fireSize.setMinimum(int(self.fireDf["Incident Size"].min()))
         self.fireSize.setMaximum(int(self.fireDf["Incident Size"].max()))
-        self.fireSize.setValue(5000)
+        self.fireSize.setValue(1)
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
@@ -146,7 +150,15 @@ class WildfireWindow(QtWidgets.QMainWindow):
     def create_clp_tab(self):
         self.clp_tab = QtWidgets.QWidget()
         layout = QGridLayout(self.clp_tab)
-        layout.addWidget(QLabel('YAY TAB 2 IS HERE'),    0,0,1,1)
+
+        self.choro_canvas = FigureCanvas(Figure(figsize=(14,8)))
+        self.choro_ax = self.choro_canvas.figure.subplots()
+
+        layout.addWidget(NavigationToolbar(self.choro_canvas, self), 0, 0, 1, 6)
+        layout.addWidget(self.choro_canvas,                          1, 0, 4, 6)
+
+        #layout.addWidget(QLabel('YAY TAB 2 IS HERE'),    0,0,1,1)
+        self.create_choro_plot(self.filtered)
 
         
 
@@ -159,9 +171,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
 
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
-        #normalizing values
-        s_norm = normalization(df['Incident Size'],5, 285)
-        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5,
+        
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5,
                                 c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm)
         self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
     
@@ -171,24 +182,52 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax.yaxis.set_visible(False)
         self.mpl_canvas.draw()
         #adds legend using legend file from class
+        s_norm = df["Marker Size"].to_numpy()
         size_legend = legend.SizeLegend(df['Incident Size'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
         self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
+    def create_choro_plot(self, df):
+        aqi_cmap = mcolors.ListedColormap(["maroon", "purple", "red", "orange", "yellow", "green"]) 
+        aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
+
+        self.mapDf.plot(ax=self.choro_ax, color="lightgray", edgecolor="black")
+        self.choro_ax.set_xlim(-170, -50)
+        self.choro_ax.set_ylim(15, 75)
+        self.choro_ax.xaxis.set_visible(False)
+        self.choro_ax.yaxis.set_visible(False)
+
+        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5, c='blue')        
+        
+
+                
     def update_data(self):
         self.fireSizeLabel.setText(f"{self.fireSize.value():,}")
-        filtered = self.fireDf[self.fireDf["Incident Size"] >= self.fireSize.value()]
+        self.filtered = self.fireDf[self.fireDf["Incident Size"] >= self.fireSize.value()]
         #only works if both the start date and end date have a value
-        if bool(self.startbox.text()) & bool(self.endbox.text()):
+        dates =  bool(self.startbox.text()) & bool(self.endbox.text())
+        if dates:
             startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
             endDate = datetime.strptime(self.endbox.text(), "%Y-%m-%d")
             #filters the data on that range to only include those value
-            filtered = filtered[(filtered['Fire Discovery Date Time'] >= startDate) & 
-                                (filtered['Fire Discovery Date Time'] <= endDate)]
+            self.filtered = self.filtered[(self.filtered['Fire Discovery Date Time'] >= startDate) & 
+                                (self.filtered['Fire Discovery Date Time'] <= endDate)]
         # swap point positions instead of clearing the axes
-        self.plot.set_offsets(filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
-        self.plot.set_array(filtered["avg_aqi"].to_numpy())
+        self.plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
+        self.plot.set_array(self.filtered["avg_aqi"].to_numpy())
+        self.plot.set_sizes(self.filtered["Marker Size"].to_numpy())
         self.mpl_canvas.draw_idle()
+
+        #creating second tab
+        if dates:
+            if self.clp_tab is None:
+                self.create_clp_tab()
+                self.tabs.addTab(self.clp_tab, "Choropleth and AQI Line Plot")
+            else:
+                self.choro_plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
+                self.choro_plot.set_array(self.filtered["avg_aqi"].to_numpy())
+                self.choro_plot.set_sizes(self.filtered["Marker Size"].to_numpy()) 
+                self.choro_canvas.draw_idle()           
 
 if __name__ == "__main__":
     app = QtWidgets.QApplication([])
