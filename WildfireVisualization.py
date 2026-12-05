@@ -152,7 +152,28 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireSize.valueChanged.connect(self.update_data)
 
         self.dateButton.clicked.connect(self.update_data)
+
+
+
+        ### tooltip implementation
+        self.filtered = self.fireDf
         self.create_plot(self.fireDf)
+
+ 
+
+        
+        self.annot = self.ax.annotate(
+            "", xy=(0, 0), xytext=(20, 20), textcoords="offset points",
+            bbox=dict(boxstyle="round", fc="mistyrose", alpha=0.9),
+            arrowprops=dict(arrowstyle="->"), fontsize=8, family='monospace',
+            zorder=10, visible=False)
+        self.hover_ring = self.ax.scatter([], [], s=[], facecolors="none",
+                                          edgecolors="red", linewidths=2, zorder=5)
+        self.plot.set_pickradius(5)
+        self.mpl_canvas.mpl_connect("motion_notify_event", self.on_hover)
+        ###
+        
+
 
     def create_clp_tab(self):
         self.clp_tab = QtWidgets.QWidget()
@@ -166,12 +187,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         #layout.addWidget(QLabel('YAY TAB 2 IS HERE'),    0,0,1,1)
         self.create_choro_plot(self.filtered)
-
         
-
-
-
-
+        
     def create_plot(self, df):
         aqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"])
         
@@ -242,6 +259,39 @@ class WildfireWindow(QtWidgets.QMainWindow):
         
 
                 
+  
+    # tooltip implementation
+    def on_hover(self, event):
+        if event.inaxes != self.ax:
+            return
+        hit, info = self.plot.contains(event)
+        row = None
+        if hit and len(self.filtered):
+            for i in info["ind"]:
+                candidate = self.filtered.iloc[i]
+                if pd.notna(candidate["avg_aqi"]):
+                    row = candidate
+                    break
+
+        if row is not None:
+            x, y = row["Initial Longitude"], row["Initial Latitude"]
+            self.hover_ring.set_offsets([[x, y]])
+            self.hover_ring.set_sizes([60])
+            self.annot.xy = (x, y)
+            self.annot.set_text(f"Incident Size: {row['Incident Size']:,.0f}\n"
+                                f"Wildfire Duration: {row['Fire Discovery Date Time']:%Y-%m-%d}" # - {row['Fire Out Date Time']:%Y-%m-%d}\n
+                                f"\nFire Cause: {row['Fire Cause']}"
+                                f"\nOrigin County: {row['POO County']}"
+                                f"\nOrigin State: {row['POO State']}")
+            self.annot.set_visible(True)
+            self.mpl_canvas.draw_idle()
+        elif self.annot.get_visible():
+            self.hover_ring.set_offsets(np.empty((0, 2)))
+            self.annot.set_visible(False)
+            self.mpl_canvas.draw_idle()
+    ###
+    
+
     def update_data(self):
         self.fireSizeLabel.setText(f"{self.fireSize.value():,}")
         self.filtered = self.fireDf[self.fireDf["Incident Size"] >= self.fireSize.value()]
@@ -253,6 +303,13 @@ class WildfireWindow(QtWidgets.QMainWindow):
             #filters the data on that range to only include those value
             self.filtered = self.filtered[(self.filtered['Fire Discovery Date Time'] >= self.startDate) & 
                                 (self.filtered['Fire Discovery Date Time'] <= self.endDate)]
+            
+
+        ### for tooltip implementation
+        self.hover_ring.set_offsets(np.empty((0, 2)))
+        self.annot.set_visible(False)
+        ###
+
         # swap point positions instead of clearing the axes
         self.plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
         self.plot.set_array(self.filtered["avg_aqi"].to_numpy())
