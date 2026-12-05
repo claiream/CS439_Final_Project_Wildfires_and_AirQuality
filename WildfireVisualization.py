@@ -83,6 +83,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #read in wildfire data frame
         self.fireDf =pd.read_parquet(filename1)
         self.aqiDf = pd.read_parquet(filename2)
+
+        self.aqiDf["fips"] = self.aqiDf["fips"].astype(str).str.zfill(5)
+        self.aqiDf["Date"] = pd.to_datetime(self.aqiDf["Date"])
         #add avg aqi per fire into df
         self.fireDf = add_avg_aqi(self.fireDf, self.aqiDf)
 
@@ -94,16 +97,20 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireDf = self.fireDf[self.fireDf['Incident Size'] >=1]
         self.fireDf = self.fireDf.dropna(subset=['avg_aqi'])
 
+        self.county_stats = self.fireDf.groupby("fips")["avg_aqi"].agg(["mean", "count"])
+
         #adding the marker size to each wildfire so the sizes stay consistent when filtering
         self.fireDf["Marker Size"] = normalization(self.fireDf["Incident Size"], 5, 285)
 
         #read in county map data
-        self.mapDf = gpd.read_file("./data/US-counties.geojson")
+        self.mapDf = gpd.read_parquet("./data/counties_clean.parquet").set_index("fips")
         #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
         self.create_map_tab()
         self.tabs.addTab(self.map_tab, "Base Map")
         self.clp_tab = None
+
+        self.update_data()
 
 
 
@@ -118,7 +125,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
         self.fireSize.setMinimum(int(self.fireDf["Incident Size"].min()))
         self.fireSize.setMaximum(int(self.fireDf["Incident Size"].max()))
-        self.fireSize.setValue(1)
+        self.fireSize.setValue(15000)
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
@@ -166,11 +173,12 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
 
     def create_plot(self, df):
-        aqi_cmap = mcolors.ListedColormap(["maroon", "purple", "red", "orange", "yellow", "green"]) 
+        aqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"])
+        
         aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
 
 
-        self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
+        self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black", linewidth=0.5)
         
         self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5,
                                 c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm)
@@ -188,16 +196,49 @@ class WildfireWindow(QtWidgets.QMainWindow):
         return self.plot
 
     def create_choro_plot(self, df):
-        aqi_cmap = mcolors.ListedColormap(["maroon", "purple", "red", "orange", "yellow", "green"]) 
-        aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
+        self.county_layer = None
+        self.county_range = None
 
-        self.mapDf.plot(ax=self.choro_ax, color="lightgray", edgecolor="black")
+        self.caqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"] ) 
+        self.caqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], self.caqi_cmap.N)
+
+        self.mapDf.plot(ax=self.choro_ax, color="lightgray", edgecolor="black", linewidth=0.5)
         self.choro_ax.set_xlim(-170, -50)
         self.choro_ax.set_ylim(15, 75)
         self.choro_ax.xaxis.set_visible(False)
         self.choro_ax.yaxis.set_visible(False)
 
-        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5, c='blue')        
+        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5, c='blue', zorder=10)
+        self.choro_canvas.figure.colorbar(
+            mpl.cm.ScalarMappable(norm=self.caqi_norm, cmap=self.caqi_cmap),
+            ax=self.choro_ax, label="Avg AQI over date range")
+        self.draw_counties()
+
+    def draw_counties(self):
+        if self.county_range == (self.startDate, self.endDate):
+            return 
+        self.county_range = (self.startDate, self.endDate)  
+
+        xlim, ylim = self.choro_ax.get_xlim(), self.choro_ax.get_ylim()
+
+        #remove the previous colored layer
+        if self.county_layer is not None:
+            self.county_layer.remove()
+            self.county_layer = None
+
+        in_range = self.aqiDf[self.aqiDf["Date"].between(self.startDate, self.endDate)]
+        daily = in_range.groupby(["fips", "Date"])["AQI"].mean()
+        self.county_aqi = daily.groupby("fips").mean()
+        data = self.mapDf.join(self.county_aqi, how="inner") 
+
+        if not data.empty:
+            data.plot(ax=self.choro_ax, column="AQI", cmap=self.caqi_cmap, norm=self.caqi_norm,
+                      edgecolor="black", linewidth=0.3, zorder=2)
+            self.county_layer = self.choro_ax.collections[-1]
+
+        #keep the current zoom
+        self.choro_ax.set_xlim(xlim)
+        self.choro_ax.set_ylim(ylim)     
         
 
                 
@@ -207,11 +248,11 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #only works if both the start date and end date have a value
         dates =  bool(self.startbox.text()) & bool(self.endbox.text())
         if dates:
-            startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
-            endDate = datetime.strptime(self.endbox.text(), "%Y-%m-%d")
+            self.startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
+            self.endDate = datetime.strptime(self.endbox.text(), "%Y-%m-%d")
             #filters the data on that range to only include those value
-            self.filtered = self.filtered[(self.filtered['Fire Discovery Date Time'] >= startDate) & 
-                                (self.filtered['Fire Discovery Date Time'] <= endDate)]
+            self.filtered = self.filtered[(self.filtered['Fire Discovery Date Time'] >= self.startDate) & 
+                                (self.filtered['Fire Discovery Date Time'] <= self.endDate)]
         # swap point positions instead of clearing the axes
         self.plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
         self.plot.set_array(self.filtered["avg_aqi"].to_numpy())
@@ -225,7 +266,6 @@ class WildfireWindow(QtWidgets.QMainWindow):
                 self.tabs.addTab(self.clp_tab, "Choropleth and AQI Line Plot")
             else:
                 self.choro_plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
-                self.choro_plot.set_array(self.filtered["avg_aqi"].to_numpy())
                 self.choro_plot.set_sizes(self.filtered["Marker Size"].to_numpy()) 
                 self.choro_canvas.draw_idle()           
 
