@@ -3,11 +3,19 @@ from pathlib import Path
 import geopandas as gpd
 import sys
 
-def fill_fips_from_coords(df_fire, counties_url="https://raw.githubusercontent.com/plotly/datasets/master/geojson-counties-fips.json"):
+
+def load_counties(path="data/US-counties.geojson"):
+    """Read the county shapes and add a 5-digit 'fips' column taken from GEO_ID."""
+    counties = gpd.read_file(path)
+    geo_col = next(c for c in counties.columns if c.lower() == "geo_id")
+    counties["fips"] = counties[geo_col].astype(str).str[-5:]
+    return counties.to_crs("EPSG:4326").drop_duplicates(subset="fips")
+
+
+def fill_fips_from_coords(df_fire):
     """Fill missing 'fips' values by finding which county each fire's coordinates fall in."""
     df_fire = df_fire.copy()
-    counties = gpd.read_file(counties_url)[["id", "geometry"]].rename(columns={"id": "county_fips"})
-    counties = counties.set_crs("EPSG:4326", allow_override=True)
+    counties = load_counties()[["fips", "geometry"]].rename(columns={"fips": "county_fips"})
 
     lat = pd.to_numeric(df_fire["Initial Latitude"], errors="coerce")
     lon = pd.to_numeric(df_fire["Initial Longitude"], errors="coerce")
@@ -102,6 +110,7 @@ def save_clean():
     airQuality, wildfires = load_data()
     airQuality.to_parquet("data/aqi_clean.parquet", compression="zstd")
     wildfires.to_parquet("data/fire_clean.parquet", compression="zstd")
+    load_counties().to_parquet("data/counties_clean.parquet")
 
 
 def load_clean():
