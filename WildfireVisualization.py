@@ -9,6 +9,7 @@ import matplotlib.colors as mcolors
 from datetime import datetime
 import legend
 
+from matplotlib.lines import Line2D
 from matplotlib.backends.backend_qtagg import FigureCanvas
 from matplotlib.backends.backend_qtagg import \
     NavigationToolbar2QT as NavigationToolbar
@@ -72,6 +73,20 @@ def add_avg_aqi(fireDf, aqiDf):
     fireDf["avg_aqi"] = (total / n).where(n > 0)
     return fireDf
 
+
+STATE_ABBR = { # used in county tooltip
+    "01": "AL", "02": "AK", "04": "AZ", "05": "AR", "06": "CA", "08": "CO",
+    "09": "CT", "10": "DE", "11": "DC", "12": "FL", "13": "GA", "15": "HI",
+    "16": "ID", "17": "IL", "18": "IN", "19": "IA", "20": "KS", "21": "KY",
+    "22": "LA", "23": "ME", "24": "MD", "25": "MA", "26": "MI", "27": "MN",
+    "28": "MS", "29": "MO", "30": "MT", "31": "NE", "32": "NV", "33": "NH",
+    "34": "NJ", "35": "NM", "36": "NY", "37": "NC", "38": "ND", "39": "OH",
+    "40": "OK", "41": "OR", "42": "PA", "44": "RI", "45": "SC", "46": "SD",
+    "47": "TN", "48": "TX", "49": "UT", "50": "VT", "51": "VA", "53": "WA",
+    "54": "WV", "55": "WI", "56": "WY", "72": "PR",
+}
+
+
 class WildfireWindow(QtWidgets.QMainWindow):
     def __init__(self, filename1, filename2):
         super().__init__()
@@ -96,6 +111,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         #read in county map data
         self.mapDf = gpd.read_file("./data/US-counties.geojson")
+        self.mapDf = self.mapDf.reset_index(drop=True)
+        self.mapDf["fips"] = self.mapDf["GEO_ID"].str[-5:]
         #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
         #create slider, adds min, max, and beginning values
@@ -135,6 +152,10 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         ### tooltip implementation
         self.filtered = self.fireDf
+        self.valid = self.fireDf["avg_aqi"].notna().to_numpy()
+        self.hover_idx = None
+        self.hover_county = None
+        self.background = None
         self.create_plot(self.fireDf)
 
         self.annot = self.ax.annotate(
@@ -145,7 +166,11 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.hover_ring = self.ax.scatter([], [], s=[], facecolors="none",
                                           edgecolors="red", linewidths=2, zorder=5)
         self.plot.set_pickradius(5)
+        self.annot.set_animated(True)
+        self.hover_ring.set_animated(True)
+        self.mpl_canvas.mpl_connect("draw_event", self.on_draw)
         self.mpl_canvas.mpl_connect("motion_notify_event", self.on_hover)
+
         ###
 
 
@@ -159,6 +184,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
         #normalizing values
         s_norm = normalization(df['Incident Size'],5, 285)
+        self.sizes_all = pd.Series(s_norm, index=df.index) # for ease of updating data
         self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5,
                                 c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm)
         self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
@@ -174,34 +200,90 @@ class WildfireWindow(QtWidgets.QMainWindow):
         return self.plot
 
     # tooltip implementation
+    def on_draw(self, event):
+        self.background = self.mpl_canvas.copy_from_bbox(self.mpl_canvas.figure.bbox)
+
+    def blit_overlay(self): # for faster rendering
+        if self.background is None:
+            self.mpl_canvas.draw_idle()
+            return
+        c = self.mpl_canvas
+        c.restore_region(self.background)
+        self.ax.draw_artist(self.hover_ring)
+        self.ax.draw_artist(self.annot)
+        c.blit(c.figure.bbox)
+
+    def fmt_date(self, d):
+        return "N/A" if pd.isna(d) else f"{d:%Y-%m-%d}"
+    
+    def fmt_duration(self, start, end):
+        if pd.isna(start) or pd.isna(end):
+            return "N/A"
+        days = (end - start).days
+        return f"{days:,} day" + ("" if days == 1 else "s")
+    
     def on_hover(self, event):
         if event.inaxes != self.ax:
             return
-        hit, info = self.plot.contains(event)
-        row = None
-        if hit and len(self.filtered):
-            for i in info["ind"]:
-                candidate = self.filtered.iloc[i]
-                if pd.notna(candidate["avg_aqi"]):
-                    row = candidate
-                    break
 
-        if row is not None:
-            x, y = row["Initial Longitude"], row["Initial Latitude"]
-            self.hover_ring.set_offsets([[x, y]])
-            self.hover_ring.set_sizes([60])
-            self.annot.xy = (x, y)
-            self.annot.set_text(f"Incident Size: {row['Incident Size']:,.0f}\n"
-                                f"Wildfire Duration: {row['Fire Discovery Date Time']:%Y-%m-%d}" # - {row['Fire Out Date Time']:%Y-%m-%d}\n
-                                f"\nFire Cause: {row['Fire Cause']}"
-                                f"\nOrigin County: {row['POO County']}"
-                                f"\nOrigin State: {row['POO State']}")
-            self.annot.set_visible(True)
-            self.mpl_canvas.draw_idle()
-        elif self.annot.get_visible():
-            self.hover_ring.set_offsets(np.empty((0, 2)))
-            self.annot.set_visible(False)
-            self.mpl_canvas.draw_idle()
+        # a fire under the mouse wins (fires with no AQI are skipped)
+        if len(self.filtered):
+            pts = self.ax.transData.transform(self.plot.get_offsets())
+            d2 = (pts[:, 0] - event.x) ** 2 + (pts[:, 1] - event.y) ** 2
+            d2[~self.valid] = np.inf
+            sizes = np.resize(self.plot.get_sizes(), len(d2))
+            r = np.maximum(np.sqrt(sizes) / 2 * self.ax.figure.dpi / 72, 5)
+            hit = d2 <= r ** 2
+            if hit.any():
+                i = int(np.where(hit, d2, np.inf).argmin())
+                self.hover_county = None
+                if i == self.hover_idx:
+                    return
+                self.hover_idx = i
+                row = self.filtered.iloc[i]
+                x, y = row["Initial Longitude"], row["Initial Latitude"]
+                self.hover_ring.set_offsets([[x, y]])
+                self.hover_ring.set_sizes([max(sizes[i] * 1.6, 30)])
+                self.annot.xy = (x, y)
+                self.annot.set_text(f"Incident Size: {row['Incident Size']:,.0f} acres\n"
+                                    f"Duration: {self.fmt_duration(row['Fire Discovery Date Time'], row['End'])}\n"
+                                    f"Fire Cause: {row['Fire Cause']}\n"
+                                    f"Discovered: {self.fmt_date(row['Fire Discovery Date Time'])}\n"
+                                    f"Contained: {self.fmt_date(row['End'])}\n"
+                                    f"Origin County: {row['POO County']}\n"
+                                    f"Origin State: {row['POO State']}")
+                self.annot.set_visible(True)
+                self.blit_overlay()
+                return
+
+        # otherwise show the county under the mouse
+        self.hover_idx = None
+        self.hover_ring.set_offsets(np.empty((0, 2)))
+        pt = gpd.points_from_xy([event.xdata], [event.ydata])[0]
+        hits = self.mapDf.sindex.query(pt, predicate="intersects")
+        if len(hits) == 0:
+            self.hover_county = None
+            if self.annot.get_visible():
+                self.annot.set_visible(False)
+                self.blit_overlay()
+            return
+
+        county = self.mapDf.iloc[hits[0]]
+        fips = county["fips"]
+        if fips != self.hover_county:       # rebuild the text only when the county changes
+            self.hover_county = fips
+            n = int((self.filtered["fips"] == fips).sum())
+            kind = county["LSAD"] if county["LSAD"] in ("County", "Parish", "Borough") else ""
+            title = f"{county['NAME']} {kind}".strip()
+            state = STATE_ABBR.get(county["STATE"], "")
+            if state:
+                title += f", {state}"
+            in_county = (self.filtered["fips"] == fips) & self.filtered["avg_aqi"].notna()
+            n = int(in_county.sum())
+            self.annot.set_text(f"{title}\n{n:,} fires shown")
+        self.annot.xy = (event.xdata, event.ydata)
+        self.annot.set_visible(True)
+        self.blit_overlay()
     ###
     
 
@@ -218,6 +300,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         ### for tooltip implementation
         self.filtered = filtered
+        self.valid = filtered["avg_aqi"].notna().to_numpy()
+        self.hover_idx = None
+        self.hover_county = None
         self.hover_ring.set_offsets(np.empty((0, 2)))
         self.annot.set_visible(False)
         ###
