@@ -9,6 +9,7 @@ import matplotlib.colors as mcolors
 from datetime import datetime
 import legend
 
+from matplotlib.lines import Line2D
 from matplotlib.backends.backend_qtagg import FigureCanvas
 from matplotlib.backends.backend_qtagg import \
     NavigationToolbar2QT as NavigationToolbar
@@ -71,6 +72,21 @@ def add_avg_aqi(fireDf, aqiDf):
 
     fireDf["avg_aqi"] = (total / n).where(n > 0)
     return fireDf
+
+
+STATE_ABBR = { # used in county tooltip
+    "01": "AL", "02": "AK", "04": "AZ", "05": "AR", "06": "CA", "08": "CO",
+    "09": "CT", "10": "DE", "11": "DC", "12": "FL", "13": "GA", "15": "HI",
+    "16": "ID", "17": "IL", "18": "IN", "19": "IA", "20": "KS", "21": "KY",
+    "22": "LA", "23": "ME", "24": "MD", "25": "MA", "26": "MI", "27": "MN",
+    "28": "MS", "29": "MO", "30": "MT", "31": "NE", "32": "NV", "33": "NH",
+    "34": "NJ", "35": "NM", "36": "NY", "37": "NC", "38": "ND", "39": "OH",
+    "40": "OK", "41": "OR", "42": "PA", "44": "RI", "45": "SC", "46": "SD",
+    "47": "TN", "48": "TX", "49": "UT", "50": "VT", "51": "VA", "53": "WA",
+    "54": "WV", "55": "WI", "56": "WY", "72": "PR",
+}
+CAUSE_LABELS = {1: "Natural", 2: "Undetermined", 3: "Human"} # dict for translating fire cause codes
+
 
 class WildfireWindow(QtWidgets.QMainWindow):
     def __init__(self, filename1, filename2):
@@ -157,6 +173,10 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         ### tooltip implementation
         self.filtered = self.fireDf
+        self.valid = self.fireDf["avg_aqi"].notna().to_numpy()
+        self.hover_idx = None
+        self.hover_county = None
+        self.background = None
         self.create_plot(self.fireDf)
 
  
@@ -170,9 +190,12 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.hover_ring = self.ax.scatter([], [], s=[], facecolors="none",
                                           edgecolors="red", linewidths=2, zorder=5)
         self.plot.set_pickradius(5)
+        self.annot.set_animated(True)
+        self.hover_ring.set_animated(True)
+        self.mpl_canvas.mpl_connect("draw_event", self.on_draw)
         self.mpl_canvas.mpl_connect("motion_notify_event", self.on_hover)
         ###
-        
+
 
 
     def create_clp_tab(self):
@@ -187,6 +210,23 @@ class WildfireWindow(QtWidgets.QMainWindow):
 
         #layout.addWidget(QLabel('YAY TAB 2 IS HERE'),    0,0,1,1)
         self.create_choro_plot(self.filtered)
+        
+        ### choropleth tooltip implementation!!
+        self.choro_hover_idx = None
+        self.choro_hover_county = None
+        self.choro_background = None
+        self.choro_annot = self.choro_ax.annotate(
+            "", xy=(0, 0), xytext=(20, 20), textcoords="offset points",
+            bbox=dict(boxstyle="round", fc="mistyrose", alpha=0.9),
+            arrowprops=dict(arrowstyle="->"), fontsize=8, family='monospace',
+            zorder=20, visible=False)
+        self.choro_ring = self.choro_ax.scatter([], [], s=[], facecolors="none",
+                                                edgecolors="red", linewidths=2, zorder=15)
+        self.choro_annot.set_animated(True)
+        self.choro_ring.set_animated(True)
+        self.choro_canvas.mpl_connect("draw_event", self.on_choro_draw)
+        self.choro_canvas.mpl_connect("motion_notify_event", self.on_choro_hover)
+        ###
         
         
     def create_plot(self, df):
@@ -261,35 +301,177 @@ class WildfireWindow(QtWidgets.QMainWindow):
                 
   
     # tooltip implementation
+    def on_draw(self, event):
+        self.background = self.mpl_canvas.copy_from_bbox(self.mpl_canvas.figure.bbox)
+
+    def blit_overlay(self): # for faster rendering
+        if self.background is None:
+            self.mpl_canvas.draw_idle()
+            return
+        c = self.mpl_canvas
+        c.restore_region(self.background)
+        self.ax.draw_artist(self.hover_ring)
+        self.ax.draw_artist(self.annot)
+        c.blit(c.figure.bbox)
+
+    def fmt_date(self, d):
+        return "N/A" if pd.isna(d) else f"{d:%Y-%m-%d}"
+    
+    def fmt_duration(self, start, end):
+        if pd.isna(start) or pd.isna(end):
+            return "N/A"
+        days = (end - start).days
+        return f"{days:,} day" + ("" if days == 1 else "s")
+
+    def fire_text(self, row):
+        return (f"Incident Size: {row['Incident Size']:,.0f} acres\n"
+                f"Duration: {self.fmt_duration(row['Fire Discovery Date Time'], row['End'])}\n"
+                f"Fire Cause: {CAUSE_LABELS.get(row['Fire Cause'], 'Unknown')}\n"
+                f"Discovered: {self.fmt_date(row['Fire Discovery Date Time'])}\n"
+                f"Contained: {self.fmt_date(row['End'])}\n"
+                f"Origin County: {row['POO County']}\n"
+                f"Origin State: {row['POO State']}")
+
+    def county_title(self, county):
+        fips = county.name                      # fips is the index of mapDf
+        name = county.get("NAME", fips)
+        kind = county.get("LSAD", "")
+        kind = kind if kind in ("County", "Parish", "Borough") else ""
+        title = f"{name} {kind}".strip()
+        state = STATE_ABBR.get(str(fips)[:2], "")
+        return f"{title}, {state}" if state else title
+    
     def on_hover(self, event):
         if event.inaxes != self.ax:
             return
-        hit, info = self.plot.contains(event)
-        row = None
-        if hit and len(self.filtered):
-            for i in info["ind"]:
-                candidate = self.filtered.iloc[i]
-                if pd.notna(candidate["avg_aqi"]):
-                    row = candidate
-                    break
 
-        if row is not None:
-            x, y = row["Initial Longitude"], row["Initial Latitude"]
-            self.hover_ring.set_offsets([[x, y]])
-            self.hover_ring.set_sizes([60])
-            self.annot.xy = (x, y)
-            self.annot.set_text(f"Incident Size: {row['Incident Size']:,.0f}\n"
-                                f"Wildfire Duration: {row['Fire Discovery Date Time']:%Y-%m-%d}" # - {row['Fire Out Date Time']:%Y-%m-%d}\n
-                                f"\nFire Cause: {row['Fire Cause']}"
-                                f"\nOrigin County: {row['POO County']}"
-                                f"\nOrigin State: {row['POO State']}")
-            self.annot.set_visible(True)
-            self.mpl_canvas.draw_idle()
-        elif self.annot.get_visible():
-            self.hover_ring.set_offsets(np.empty((0, 2)))
-            self.annot.set_visible(False)
-            self.mpl_canvas.draw_idle()
+        # a fire under the mouse wins (fires with no AQI are skipped)
+        if len(self.filtered):
+            pts = self.ax.transData.transform(self.plot.get_offsets())
+            d2 = (pts[:, 0] - event.x) ** 2 + (pts[:, 1] - event.y) ** 2
+            d2[~self.valid] = np.inf
+            sizes = np.resize(self.plot.get_sizes(), len(d2))
+            r = np.maximum(np.sqrt(sizes) / 2 * self.ax.figure.dpi / 72, 5)
+            hit = d2 <= r ** 2
+            if hit.any():
+                i = int(np.where(hit, d2, np.inf).argmin())
+                self.hover_county = None
+                if i == self.hover_idx:
+                    return
+                self.hover_idx = i
+                row = self.filtered.iloc[i]
+                x, y = row["Initial Longitude"], row["Initial Latitude"]
+                self.hover_ring.set_offsets([[x, y]])
+                self.hover_ring.set_sizes([max(sizes[i] * 1.6, 30)])
+                self.annot.xy = (x, y)
+                self.annot.set_text(f"Incident Size: {row['Incident Size']:,.0f} acres\n"
+                                    f"Duration: {self.fmt_duration(row['Fire Discovery Date Time'], row['End'])}\n"
+                                    f"Fire Cause: {CAUSE_LABELS.get(row['Fire Cause'], 'Unknown')}\n"                                    f"Discovered: {self.fmt_date(row['Fire Discovery Date Time'])}\n"
+                                    f"Contained: {self.fmt_date(row['End'])}\n"
+                                    f"Origin County: {row['POO County']}\n"
+                                    f"Origin State: {row['POO State']}")
+                self.annot.set_visible(True)
+                self.blit_overlay()
+                return
+
+        # otherwise show the county under the mouse
+        self.hover_idx = None
+        self.hover_ring.set_offsets(np.empty((0, 2)))
+        pt = gpd.points_from_xy([event.xdata], [event.ydata])[0]
+        hits = self.mapDf.sindex.query(pt, predicate="intersects")
+        if len(hits) == 0:
+            self.hover_county = None
+            if self.annot.get_visible():
+                self.annot.set_visible(False)
+                self.blit_overlay()
+            return
+
+        county = self.mapDf.iloc[hits[0]]
+        fips = county.name                      # fips is the index now lol 
+        if fips != self.hover_county:
+            self.hover_county = fips
+            name = county.get("NAME", fips)
+            kind = county.get("LSAD", "")
+            kind = kind if kind in ("County", "Parish", "Borough") else ""
+            title = f"{name} {kind}".strip()
+            state = STATE_ABBR.get(fips[:2], "")    # first 2 digits of a FIPS code are the state
+            if state:
+                title += f", {state}"
+            in_county = (self.filtered["fips"] == fips) & self.filtered["avg_aqi"].notna()
+            n = int(in_county.sum())
+            self.annot.set_text(f"{title}\n{n:,} fires shown")
+        self.annot.xy = (event.xdata, event.ydata)
+        self.annot.set_visible(True)
+        self.blit_overlay()
     ###
+
+    ### choropleth tooltip for county info
+    def on_choro_draw(self, event):
+        self.choro_background = self.choro_canvas.copy_from_bbox(self.choro_canvas.figure.bbox)
+ 
+    def blit_choro_overlay(self):
+        if self.choro_background is None:
+            self.choro_canvas.draw_idle()
+            return
+        c = self.choro_canvas
+        c.restore_region(self.choro_background)
+        self.choro_ax.draw_artist(self.choro_ring)
+        self.choro_ax.draw_artist(self.choro_annot)
+        c.blit(c.figure.bbox)
+ 
+    def on_choro_hover(self, event):
+        if event.inaxes != self.choro_ax:
+            return
+ 
+        # a fire (blue dot) under the mouse wins over the county underneath it
+        if len(self.filtered):
+            pts = self.choro_ax.transData.transform(self.choro_plot.get_offsets())
+            d2 = (pts[:, 0] - event.x) ** 2 + (pts[:, 1] - event.y) ** 2
+            sizes = self.filtered["Marker Size"].to_numpy()
+            r = np.maximum(np.sqrt(sizes) / 2 * self.choro_ax.figure.dpi / 72, 5)
+            hit = d2 <= r ** 2
+            if hit.any():
+                i = int(np.where(hit, d2, np.inf).argmin())
+                self.choro_hover_county = None
+                if i == self.choro_hover_idx:
+                    return
+                self.choro_hover_idx = i
+                row = self.filtered.iloc[i]
+                x, y = row["Initial Longitude"], row["Initial Latitude"]
+                self.choro_ring.set_offsets([[x, y]])
+                self.choro_ring.set_sizes([max(sizes[i] * 1.6, 30)])
+                self.choro_annot.xy = (x, y)
+                self.choro_annot.set_text(self.fire_text(row))
+                self.choro_annot.set_visible(True)
+                self.blit_choro_overlay()
+                return
+ 
+        # otherwise show the county under the mouse, with its average AQI for the date range
+        self.choro_hover_idx = None
+        self.choro_ring.set_offsets(np.empty((0, 2)))
+        pt = gpd.points_from_xy([event.xdata], [event.ydata])[0]
+        hits = self.mapDf.sindex.query(pt, predicate="intersects")
+        if len(hits) == 0:
+            self.choro_hover_county = None
+            if self.choro_annot.get_visible():
+                self.choro_annot.set_visible(False)
+                self.blit_choro_overlay()
+            return
+ 
+        county = self.mapDf.iloc[hits[0]]
+        fips = county.name
+        if fips != self.choro_hover_county:
+            self.choro_hover_county = fips
+            aqi = self.county_aqi.get(fips)
+            aqi_text = "No AQI data" if aqi is None or pd.isna(aqi) else f"{aqi:.1f}"
+            n = int((self.filtered["fips"] == fips).sum())
+            self.choro_annot.set_text(f"{self.county_title(county)}\n"
+                                      f"Avg AQI: {aqi_text}\n"
+                                      f"{n:,} fires shown")
+        self.choro_annot.xy = (event.xdata, event.ydata)
+        self.choro_annot.set_visible(True)
+        self.blit_choro_overlay()
+        ###
     
 
     def update_data(self):
@@ -306,6 +488,10 @@ class WildfireWindow(QtWidgets.QMainWindow):
             
 
         ### for tooltip implementation
+        # self.filtered = filtered
+        self.valid = self.filtered["avg_aqi"].notna().to_numpy()
+        self.hover_idx = None
+        self.hover_county = None
         self.hover_ring.set_offsets(np.empty((0, 2)))
         self.annot.set_visible(False)
         ###
