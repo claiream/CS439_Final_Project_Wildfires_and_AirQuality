@@ -149,6 +149,10 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.fireSize.setValue(15000)
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
+        self.fireCauseFilter = QComboBox(self.map_tab)
+        self.fireCauseFilter.addItem("All")
+        self.fireCauseFilter.addItems(list(CAUSE_LABELS.values()))
+
         self.startbox = QtWidgets.QLineEdit()
         self.startbox.setPlaceholderText("Enter Start Date (YYYY-MM-DD)")
 
@@ -164,17 +168,19 @@ class WildfireWindow(QtWidgets.QMainWindow):
         layout.addWidget(QLabel('Min Fire Size (acres)'),          5, 1, 1, 1)
         layout.addWidget(self.fireSizeLabel,                       5, 5, 1, 1)
         layout.addWidget(self.fireSize,                            5, 3, 1, 2)
-        layout.addWidget(QLabel('Start Date'),                     6, 1, 1, 1)
-        layout.addWidget(self.startbox,                            6, 3, 1, 2)
-        layout.addWidget(QLabel('End Date'),                       7, 1, 1, 1)
-        layout.addWidget(self.endbox,                              7, 3, 1, 2)
-        layout.addWidget(self.dateButton,                          7, 5, 1, 1)
+        layout.addWidget(QLabel('Fire Cause'),                     6, 1, 1, 1)   
+        layout.addWidget(self.fireCauseFilter,                     6, 3, 1, 2)   
+        layout.addWidget(QLabel('Start Date'),                     7, 1, 1, 1)   
+        layout.addWidget(self.startbox,                            7, 3, 1, 2)   
+        layout.addWidget(QLabel('End Date'),                       8, 1, 1, 1)   
+        layout.addWidget(self.endbox,                              8, 3, 1, 2)   
+        layout.addWidget(self.dateButton,                          8, 5, 1, 1)   
 
         self.fireSize.valueChanged.connect(self.update_data)
 
         self.dateButton.clicked.connect(self.update_data)
 
-
+        self.fireCauseFilter.currentIndexChanged.connect(self.update_data)
 
         ### tooltip implementation
         self.filtered = self.fireDf
@@ -558,6 +564,15 @@ class WildfireWindow(QtWidgets.QMainWindow):
     def update_data(self):
         self.fireSizeLabel.setText(f"{self.fireSize.value():,}")
         self.filtered = self.fireDf[self.fireDf["Incident Size"] >= self.fireSize.value()]
+
+        self.filtered = self.fireDf[self.fireDf["Incident Size"] >= self.fireSize.value()]
+
+        # functionality for fire cause drop down
+        cause = self.fireCauseFilter.currentText()
+        if cause != "All":
+            codes = [k for k, v in CAUSE_LABELS.items() if v == cause]
+            self.filtered = self.filtered[self.filtered["Fire Cause"].isin(codes)]
+
         #only works if both the start date and end date have a value
         dates =  bool(self.startbox.text()) & bool(self.endbox.text())
         if dates:
