@@ -17,7 +17,7 @@ from matplotlib.backends.backend_qtagg import \
 from matplotlib.figure import Figure
 
 from PyQt6 import QtCore, QtWidgets
-from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel
+from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel, QTableWidget
 
 from geographiclib.geodesic import Geodesic
 
@@ -85,20 +85,23 @@ STATE_ABBR = { # used in county tooltip
     "47": "TN", "48": "TX", "49": "UT", "50": "VT", "51": "VA", "53": "WA",
     "54": "WV", "55": "WI", "56": "WY", "72": "PR",
 }
+CAUSE_LABELS = {1: "Natural", 2: "Undetermined", 3: "Human"} # dict for translating fire cause codes
 
 
 class WildfireWindow(QtWidgets.QMainWindow):
     def __init__(self, filename1, filename2):
         super().__init__()
-        self.main_widget = QtWidgets.QWidget()
-        self.setCentralWidget(self.main_widget)
-
-        self.mpl_canvas = FigureCanvas(Figure(figsize=(14,8)))
-        self.ax = self.mpl_canvas.figure.subplots()
+        #self.main_widget = QtWidgets.QWidget()
+        self.tabs = QtWidgets.QTabWidget()
+        self.setCentralWidget(self.tabs)
+        
 
         #read in wildfire data frame
         self.fireDf =pd.read_parquet(filename1)
         self.aqiDf = pd.read_parquet(filename2)
+
+        self.aqiDf["fips"] = self.aqiDf["fips"].astype(str).str.zfill(5)
+        self.aqiDf["Date"] = pd.to_datetime(self.aqiDf["Date"])
         #add avg aqi per fire into df
         self.fireDf = add_avg_aqi(self.fireDf, self.aqiDf)
 
@@ -108,19 +111,37 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #subsets data to at least 1 acre to improve runtime
         #MASSIVELY helps (still slow when slider is around 1)
         self.fireDf = self.fireDf[self.fireDf['Incident Size'] >=1]
+        self.fireDf = self.fireDf.dropna(subset=['avg_aqi'])
+
+        self.county_stats = self.fireDf.groupby("fips")["avg_aqi"].agg(["mean", "count"])
+
+        #adding the marker size to each wildfire so the sizes stay consistent when filtering
+        self.fireDf["Marker Size"] = normalization(self.fireDf["Incident Size"], 5, 285)
 
         #read in county map data
-        self.mapDf = gpd.read_file("./data/US-counties.geojson")
-        self.mapDf = self.mapDf.reset_index(drop=True)
-        self.mapDf["fips"] = self.mapDf["GEO_ID"].str[-5:]
+        self.mapDf = gpd.read_parquet("./data/counties_clean.parquet").set_index("fips")
         #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
+        self.create_map_tab()
+        self.tabs.addTab(self.map_tab, "Base Map")
+        self.clp_tab = None
+
+        self.update_data()
+
+
+
+    def create_map_tab(self):
+        self.map_tab = QtWidgets.QWidget()
+
+        self.mpl_canvas = FigureCanvas(Figure(figsize=(14,8)))
+        self.ax = self.mpl_canvas.figure.subplots()
+
         #create slider, adds min, max, and beginning values
-        self.fireSize = QSlider(self.main_widget)
+        self.fireSize = QSlider(self.map_tab)
         self.fireSize.setOrientation(QtCore.Qt.Orientation.Horizontal)
         self.fireSize.setMinimum(int(self.fireDf["Incident Size"].min()))
         self.fireSize.setMaximum(int(self.fireDf["Incident Size"].max()))
-        self.fireSize.setValue(5000)
+        self.fireSize.setValue(15000)
         self.fireSizeLabel = QLabel(f"{self.fireSize.value():,}")
 
         self.startbox = QtWidgets.QLineEdit()
@@ -132,7 +153,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.dateButton = QtWidgets.QPushButton('Submit Date Range')
  
 
-        layout = QGridLayout(self.main_widget)
+        layout = QGridLayout(self.map_tab)
         layout.addWidget(NavigationToolbar(self.mpl_canvas, self), 0, 0, 1, 6)
         layout.addWidget(self.mpl_canvas,                          1, 0, 4, 6)
         layout.addWidget(QLabel('Min Fire Size (acres)'),          5, 1, 1, 1)
@@ -158,6 +179,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.background = None
         self.create_plot(self.fireDf)
 
+ 
+
+        
         self.annot = self.ax.annotate(
             "", xy=(0, 0), xytext=(20, 20), textcoords="offset points",
             bbox=dict(boxstyle="round", fc="mistyrose", alpha=0.9),
@@ -170,22 +194,50 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.hover_ring.set_animated(True)
         self.mpl_canvas.mpl_connect("draw_event", self.on_draw)
         self.mpl_canvas.mpl_connect("motion_notify_event", self.on_hover)
-
         ###
 
 
 
+    def create_clp_tab(self):
+        self.clp_tab = QtWidgets.QWidget()
+        layout = QGridLayout(self.clp_tab)
 
+        self.choro_canvas = FigureCanvas(Figure(figsize=(14,8)))
+        self.choro_ax = self.choro_canvas.figure.subplots()
+
+        layout.addWidget(NavigationToolbar(self.choro_canvas, self), 0, 0, 1, 6)
+        layout.addWidget(self.choro_canvas,                          1, 0, 4, 6)
+
+        #layout.addWidget(QLabel('YAY TAB 2 IS HERE'),    0,0,1,1)
+        self.create_choro_plot(self.filtered)
+        
+        ### choropleth tooltip implementation!!
+        self.choro_hover_idx = None
+        self.choro_hover_county = None
+        self.choro_background = None
+        self.choro_annot = self.choro_ax.annotate(
+            "", xy=(0, 0), xytext=(20, 20), textcoords="offset points",
+            bbox=dict(boxstyle="round", fc="mistyrose", alpha=0.9),
+            arrowprops=dict(arrowstyle="->"), fontsize=8, family='monospace',
+            zorder=20, visible=False)
+        self.choro_ring = self.choro_ax.scatter([], [], s=[], facecolors="none",
+                                                edgecolors="red", linewidths=2, zorder=15)
+        self.choro_annot.set_animated(True)
+        self.choro_ring.set_animated(True)
+        self.choro_canvas.mpl_connect("draw_event", self.on_choro_draw)
+        self.choro_canvas.mpl_connect("motion_notify_event", self.on_choro_hover)
+        ###
+        
+        
     def create_plot(self, df):
-        aqi_cmap = mcolors.ListedColormap(["maroon", "purple", "red", "orange", "yellow", "green"]) 
+        aqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"])
+        
         aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
 
 
-        self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black")
-        #normalizing values
-        s_norm = normalization(df['Incident Size'],5, 285)
-        self.sizes_all = pd.Series(s_norm, index=df.index) # for ease of updating data
-        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=s_norm, alpha=0.5,
+        self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black", linewidth=0.5)
+        
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5,
                                 c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm)
         self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
     
@@ -195,10 +247,59 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.ax.yaxis.set_visible(False)
         self.mpl_canvas.draw()
         #adds legend using legend file from class
+        s_norm = df["Marker Size"].to_numpy()
         size_legend = legend.SizeLegend(df['Incident Size'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
         self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
+    def create_choro_plot(self, df):
+        self.county_layer = None
+        self.county_range = None
+
+        self.caqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"] ) 
+        self.caqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], self.caqi_cmap.N)
+
+        self.mapDf.plot(ax=self.choro_ax, color="lightgray", edgecolor="black", linewidth=0.5)
+        self.choro_ax.set_xlim(-170, -50)
+        self.choro_ax.set_ylim(15, 75)
+        self.choro_ax.xaxis.set_visible(False)
+        self.choro_ax.yaxis.set_visible(False)
+
+        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5, c='blue', zorder=10)
+        self.choro_canvas.figure.colorbar(
+            mpl.cm.ScalarMappable(norm=self.caqi_norm, cmap=self.caqi_cmap),
+            ax=self.choro_ax, label="Avg AQI over date range")
+        self.draw_counties()
+
+    def draw_counties(self):
+        if self.county_range == (self.startDate, self.endDate):
+            return 
+        self.county_range = (self.startDate, self.endDate)  
+
+        xlim, ylim = self.choro_ax.get_xlim(), self.choro_ax.get_ylim()
+
+        #remove the previous colored layer
+        if self.county_layer is not None:
+            self.county_layer.remove()
+            self.county_layer = None
+
+        in_range = self.aqiDf[self.aqiDf["Date"].between(self.startDate, self.endDate)]
+        daily = in_range.groupby(["fips", "Date"])["AQI"].mean()
+        self.county_aqi = daily.groupby("fips").mean()
+        data = self.mapDf.join(self.county_aqi, how="inner") 
+
+        if not data.empty:
+            data.plot(ax=self.choro_ax, column="AQI", cmap=self.caqi_cmap, norm=self.caqi_norm,
+                      edgecolor="black", linewidth=0.3, zorder=2)
+            self.county_layer = self.choro_ax.collections[-1]
+
+        #keep the current zoom
+        self.choro_ax.set_xlim(xlim)
+        self.choro_ax.set_ylim(ylim)     
+        
+
+                
+  
     # tooltip implementation
     def on_draw(self, event):
         self.background = self.mpl_canvas.copy_from_bbox(self.mpl_canvas.figure.bbox)
@@ -221,6 +322,24 @@ class WildfireWindow(QtWidgets.QMainWindow):
             return "N/A"
         days = (end - start).days
         return f"{days:,} day" + ("" if days == 1 else "s")
+
+    def fire_text(self, row):
+        return (f"Incident Size: {row['Incident Size']:,.0f} acres\n"
+                f"Duration: {self.fmt_duration(row['Fire Discovery Date Time'], row['End'])}\n"
+                f"Fire Cause: {CAUSE_LABELS.get(row['Fire Cause'], 'Unknown')}\n"
+                f"Discovered: {self.fmt_date(row['Fire Discovery Date Time'])}\n"
+                f"Contained: {self.fmt_date(row['End'])}\n"
+                f"Origin County: {row['POO County']}\n"
+                f"Origin State: {row['POO State']}")
+
+    def county_title(self, county):
+        fips = county.name                      # fips is the index of mapDf
+        name = county.get("NAME", fips)
+        kind = county.get("LSAD", "")
+        kind = kind if kind in ("County", "Parish", "Borough") else ""
+        title = f"{name} {kind}".strip()
+        state = STATE_ABBR.get(str(fips)[:2], "")
+        return f"{title}, {state}" if state else title
     
     def on_hover(self, event):
         if event.inaxes != self.ax:
@@ -247,8 +366,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
                 self.annot.xy = (x, y)
                 self.annot.set_text(f"Incident Size: {row['Incident Size']:,.0f} acres\n"
                                     f"Duration: {self.fmt_duration(row['Fire Discovery Date Time'], row['End'])}\n"
-                                    f"Fire Cause: {row['Fire Cause']}\n"
-                                    f"Discovered: {self.fmt_date(row['Fire Discovery Date Time'])}\n"
+                                    f"Fire Cause: {CAUSE_LABELS.get(row['Fire Cause'], 'Unknown')}\n"                                    f"Discovered: {self.fmt_date(row['Fire Discovery Date Time'])}\n"
                                     f"Contained: {self.fmt_date(row['End'])}\n"
                                     f"Origin County: {row['POO County']}\n"
                                     f"Origin State: {row['POO State']}")
@@ -269,13 +387,14 @@ class WildfireWindow(QtWidgets.QMainWindow):
             return
 
         county = self.mapDf.iloc[hits[0]]
-        fips = county["fips"]
-        if fips != self.hover_county:       # rebuild the text only when the county changes
+        fips = county.name                      # fips is the index now lol 
+        if fips != self.hover_county:
             self.hover_county = fips
-            n = int((self.filtered["fips"] == fips).sum())
-            kind = county["LSAD"] if county["LSAD"] in ("County", "Parish", "Borough") else ""
-            title = f"{county['NAME']} {kind}".strip()
-            state = STATE_ABBR.get(county["STATE"], "")
+            name = county.get("NAME", fips)
+            kind = county.get("LSAD", "")
+            kind = kind if kind in ("County", "Parish", "Borough") else ""
+            title = f"{name} {kind}".strip()
+            state = STATE_ABBR.get(fips[:2], "")    # first 2 digits of a FIPS code are the state
             if state:
                 title += f", {state}"
             in_county = (self.filtered["fips"] == fips) & self.filtered["avg_aqi"].notna()
@@ -285,22 +404,92 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.annot.set_visible(True)
         self.blit_overlay()
     ###
+
+    ### choropleth tooltip for county info
+    def on_choro_draw(self, event):
+        self.choro_background = self.choro_canvas.copy_from_bbox(self.choro_canvas.figure.bbox)
+ 
+    def blit_choro_overlay(self):
+        if self.choro_background is None:
+            self.choro_canvas.draw_idle()
+            return
+        c = self.choro_canvas
+        c.restore_region(self.choro_background)
+        self.choro_ax.draw_artist(self.choro_ring)
+        self.choro_ax.draw_artist(self.choro_annot)
+        c.blit(c.figure.bbox)
+ 
+    def on_choro_hover(self, event):
+        if event.inaxes != self.choro_ax:
+            return
+ 
+        # a fire (blue dot) under the mouse wins over the county underneath it
+        if len(self.filtered):
+            pts = self.choro_ax.transData.transform(self.choro_plot.get_offsets())
+            d2 = (pts[:, 0] - event.x) ** 2 + (pts[:, 1] - event.y) ** 2
+            sizes = self.filtered["Marker Size"].to_numpy()
+            r = np.maximum(np.sqrt(sizes) / 2 * self.choro_ax.figure.dpi / 72, 5)
+            hit = d2 <= r ** 2
+            if hit.any():
+                i = int(np.where(hit, d2, np.inf).argmin())
+                self.choro_hover_county = None
+                if i == self.choro_hover_idx:
+                    return
+                self.choro_hover_idx = i
+                row = self.filtered.iloc[i]
+                x, y = row["Initial Longitude"], row["Initial Latitude"]
+                self.choro_ring.set_offsets([[x, y]])
+                self.choro_ring.set_sizes([max(sizes[i] * 1.6, 30)])
+                self.choro_annot.xy = (x, y)
+                self.choro_annot.set_text(self.fire_text(row))
+                self.choro_annot.set_visible(True)
+                self.blit_choro_overlay()
+                return
+ 
+        # otherwise show the county under the mouse, with its average AQI for the date range
+        self.choro_hover_idx = None
+        self.choro_ring.set_offsets(np.empty((0, 2)))
+        pt = gpd.points_from_xy([event.xdata], [event.ydata])[0]
+        hits = self.mapDf.sindex.query(pt, predicate="intersects")
+        if len(hits) == 0:
+            self.choro_hover_county = None
+            if self.choro_annot.get_visible():
+                self.choro_annot.set_visible(False)
+                self.blit_choro_overlay()
+            return
+ 
+        county = self.mapDf.iloc[hits[0]]
+        fips = county.name
+        if fips != self.choro_hover_county:
+            self.choro_hover_county = fips
+            aqi = self.county_aqi.get(fips)
+            aqi_text = "No AQI data" if aqi is None or pd.isna(aqi) else f"{aqi:.1f}"
+            n = int((self.filtered["fips"] == fips).sum())
+            self.choro_annot.set_text(f"{self.county_title(county)}\n"
+                                      f"Avg AQI: {aqi_text}\n"
+                                      f"{n:,} fires shown")
+        self.choro_annot.xy = (event.xdata, event.ydata)
+        self.choro_annot.set_visible(True)
+        self.blit_choro_overlay()
+        ###
     
 
-    def update_data(self, value):
-        self.fireSizeLabel.setText(f"{value:,}")
-        filtered = self.fireDf[self.fireDf["Incident Size"] >= value]
+    def update_data(self):
+        self.fireSizeLabel.setText(f"{self.fireSize.value():,}")
+        self.filtered = self.fireDf[self.fireDf["Incident Size"] >= self.fireSize.value()]
         #only works if both the start date and end date have a value
-        if bool(self.startbox.text()) & bool(self.endbox.text()):
-            startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
-            endDate = datetime.strptime(self.endbox.text(), "%Y-%m-%d")
+        dates =  bool(self.startbox.text()) & bool(self.endbox.text())
+        if dates:
+            self.startDate = datetime.strptime(self.startbox.text(), "%Y-%m-%d")
+            self.endDate = datetime.strptime(self.endbox.text(), "%Y-%m-%d")
             #filters the data on that range to only include those value
-            filtered = filtered[(filtered['Fire Discovery Date Time'] >= startDate) & 
-                                (filtered['Fire Discovery Date Time'] <= endDate)]
+            self.filtered = self.filtered[(self.filtered['Fire Discovery Date Time'] >= self.startDate) & 
+                                (self.filtered['Fire Discovery Date Time'] <= self.endDate)]
+            
 
         ### for tooltip implementation
-        self.filtered = filtered
-        self.valid = filtered["avg_aqi"].notna().to_numpy()
+        # self.filtered = filtered
+        self.valid = self.filtered["avg_aqi"].notna().to_numpy()
         self.hover_idx = None
         self.hover_county = None
         self.hover_ring.set_offsets(np.empty((0, 2)))
@@ -308,9 +497,20 @@ class WildfireWindow(QtWidgets.QMainWindow):
         ###
 
         # swap point positions instead of clearing the axes
-        self.plot.set_offsets(filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
-        self.plot.set_array(filtered["avg_aqi"].to_numpy())
+        self.plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
+        self.plot.set_array(self.filtered["avg_aqi"].to_numpy())
+        self.plot.set_sizes(self.filtered["Marker Size"].to_numpy())
         self.mpl_canvas.draw_idle()
+
+        #creating second tab
+        if dates:
+            if self.clp_tab is None:
+                self.create_clp_tab()
+                self.tabs.addTab(self.clp_tab, "Choropleth and AQI Line Plot")
+            else:
+                self.choro_plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
+                self.choro_plot.set_sizes(self.filtered["Marker Size"].to_numpy()) 
+                self.choro_canvas.draw_idle()           
 
 if __name__ == "__main__":
     app = QtWidgets.QApplication([])
