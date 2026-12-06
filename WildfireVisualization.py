@@ -209,7 +209,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
         # keep a reference so on_choro_click can check whether zoom/pan is active
         self.choro_toolbar = NavigationToolbar(self.choro_canvas, self)
         layout.addWidget(self.choro_toolbar,                         0, 0, 1, 6)
-        layout.addWidget(self.choro_canvas,                          1, 0, 4, 6)
+        layout.addWidget(self.choro_canvas,                          2, 0, 4, 6)
+        layout.addWidget(QLabel('Click a county to view a line plot of AQI values over the date range:'), 1, 2, 1, 1)
 
         self.county_popups = []
 
@@ -271,10 +272,13 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.choro_ax.xaxis.set_visible(False)
         self.choro_ax.yaxis.set_visible(False)
 
-        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5, c='blue', zorder=10)
+        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.75, c='lightblue', zorder=10)
         self.choro_canvas.figure.colorbar(
             mpl.cm.ScalarMappable(norm=self.caqi_norm, cmap=self.caqi_cmap),
             ax=self.choro_ax, label="Avg AQI over date range")
+        s_norm = df["Marker Size"].to_numpy()
+        size_legend = legend.SizeLegend(df['Incident Size'], s_norm, nstops=4, log_scale=True, ax=self.choro_ax, title="Wildfire Size")
+        self.choro_ax.add_artist(size_legend.size_legend)
         self.draw_counties()
 
     def draw_counties(self):
