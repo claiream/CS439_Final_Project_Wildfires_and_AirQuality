@@ -272,7 +272,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.choro_ax.xaxis.set_visible(False)
         self.choro_ax.yaxis.set_visible(False)
 
-        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.75, c='lightblue', zorder=10)
+        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.75, c='blue', zorder=10)
         self.choro_canvas.figure.colorbar(
             mpl.cm.ScalarMappable(norm=self.caqi_norm, cmap=self.caqi_cmap),
             ax=self.choro_ax, label="Avg AQI over date range")
