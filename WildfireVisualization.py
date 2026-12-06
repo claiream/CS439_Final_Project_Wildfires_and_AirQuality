@@ -17,7 +17,7 @@ from matplotlib.backends.backend_qtagg import \
 from matplotlib.figure import Figure
 
 from PyQt6 import QtCore, QtWidgets
-from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel, QTableWidget
+from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel, QTableWidget, QDialog, QVBoxLayout
 
 from geographiclib.geodesic import Geodesic
 
@@ -205,8 +205,13 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.choro_canvas = FigureCanvas(Figure(figsize=(14,8)))
         self.choro_ax = self.choro_canvas.figure.subplots()
 
-        layout.addWidget(NavigationToolbar(self.choro_canvas, self), 0, 0, 1, 6)
+        # line chart pop up 
+        # keep a reference so on_choro_click can check whether zoom/pan is active
+        self.choro_toolbar = NavigationToolbar(self.choro_canvas, self)
+        layout.addWidget(self.choro_toolbar,                         0, 0, 1, 6)
         layout.addWidget(self.choro_canvas,                          1, 0, 4, 6)
+
+        self.county_popups = []
 
         #layout.addWidget(QLabel('YAY TAB 2 IS HERE'),    0,0,1,1)
         self.create_choro_plot(self.filtered)
@@ -226,6 +231,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.choro_ring.set_animated(True)
         self.choro_canvas.mpl_connect("draw_event", self.on_choro_draw)
         self.choro_canvas.mpl_connect("motion_notify_event", self.on_choro_hover)
+        self.choro_canvas.mpl_connect("button_press_event", self.on_choro_click)        
         ###
         
         
@@ -473,6 +479,61 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.blit_choro_overlay()
         ###
     
+    # on_choro_click is called when the user clicks on the choropleth map. It opens a popup window with a line chart of daily AQI for the selected county over the selected date range.
+    # It ignores clicks outside the map, non-left clicks, and clicks while zoom/pan
+    def on_choro_click(self, event):
+        # ignore clicks outside the map, non-left clicks, and clicks while zoom/pan is active
+        if event.inaxes != self.choro_ax or event.button != 1:
+            return
+        if self.choro_toolbar.mode != "":
+            return
+
+        # find the county under the click (same lookup the hover uses)
+        pt = gpd.points_from_xy([event.xdata], [event.ydata])[0]
+        hits = self.mapDf.sindex.query(pt, predicate="intersects")
+        if len(hits) == 0:
+            return
+
+        county = self.mapDf.iloc[hits[0]]
+        self.show_county_popup(county.name, self.county_title(county))
+
+    # show_county_popup opens a QDialog window with a line chart of daily AQI for the selected county over the selected date range. It is called by on_choro_click when the user clicks on a county in the choropleth map.
+    # It also keeps track of open popups so they can be closed when the main window
+    def show_county_popup(self, fips, title):
+        # daily AQI for this county over the selected date range
+        in_range = self.aqiDf[(self.aqiDf["fips"] == fips) &
+                              (self.aqiDf["Date"].between(self.startDate, self.endDate))]
+        daily = in_range.groupby("Date")["AQI"].mean()
+
+        # a QDialog is a separate window with its own X button;
+        # show() (instead of exec()) keeps the main window usable
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.resize(600, 400)
+        dialog.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        canvas = FigureCanvas(Figure(figsize=(6, 4)))
+        ax = canvas.figure.subplots()
+
+        if daily.empty:
+            ax.text(0.5, 0.5, "No AQI data for this date range",
+                    ha="center", va="center", transform=ax.transAxes)
+            ax.set_axis_off()
+        else:
+            ax.plot(daily.index, daily.values, color="steelblue")
+            ax.set_title(title)
+            ax.set_xlabel("Date")
+            ax.set_ylabel("AQI")
+            canvas.figure.autofmt_xdate()   # tilt date labels so they don't overlap
+        canvas.figure.tight_layout()
+
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(canvas)
+
+        # remember the window while open, forget it when closed
+        self.county_popups.append(dialog)
+        dialog.finished.connect(lambda _: self.county_popups.remove(dialog))
+        dialog.show()
 
     def update_data(self):
         self.fireSizeLabel.setText(f"{self.fireSize.value():,}")
