@@ -8,8 +8,7 @@ from matplotlib.lines import Line2D
 import matplotlib.colors as mcolors
 from datetime import datetime
 import legend
-
-from matplotlib.lines import Line2D
+from matplotlib.collections import LineCollection
 from matplotlib.backends.backend_qtagg import FigureCanvas
 from matplotlib.backends.backend_qtagg import \
     NavigationToolbar2QT as NavigationToolbar
@@ -87,6 +86,9 @@ STATE_ABBR = { # used in county tooltip
 }
 CAUSE_LABELS = {1: "Natural", 2: "Undetermined", 3: "Human"} # dict for translating fire cause codes
 
+def county_segments(geom): # sused for ease of outlines for county hover tooltip thingy
+    parts = geom.geoms if geom.geom_type == "MultiPolygon" else [geom]
+    return [np.asarray(p.exterior.coords) for p in parts]
 
 class WildfireWindow(QtWidgets.QMainWindow):
     def __init__(self, filename1, filename2):
@@ -123,6 +125,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #self.mapDf = self.mapDf[self.mapDf["iso_a3"].isin(["USA", "CAN"])] 
 
         self.create_map_tab()
+        self.county_outline = LineCollection([], colors="black", linewidths=1.5,
+                                             zorder=4, animated=True)
+        self.ax.add_collection(self.county_outline)
         self.tabs.addTab(self.map_tab, "Base Map")
         self.clp_tab = None
 
@@ -222,6 +227,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
             zorder=20, visible=False)
         self.choro_ring = self.choro_ax.scatter([], [], s=[], facecolors="none",
                                                 edgecolors="red", linewidths=2, zorder=15)
+        self.choro_outline = LineCollection([], colors="black", linewidths=1.5,
+                                            zorder=12, animated=True)
+        self.choro_ax.add_collection(self.choro_outline)
         self.choro_annot.set_animated(True)
         self.choro_ring.set_animated(True)
         self.choro_canvas.mpl_connect("draw_event", self.on_choro_draw)
@@ -310,6 +318,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
             return
         c = self.mpl_canvas
         c.restore_region(self.background)
+        self.ax.draw_artist(self.county_outline)
         self.ax.draw_artist(self.hover_ring)
         self.ax.draw_artist(self.annot)
         c.blit(c.figure.bbox)
@@ -356,6 +365,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
             if hit.any():
                 i = int(np.where(hit, d2, np.inf).argmin())
                 self.hover_county = None
+                self.county_outline.set_segments([])
                 if i == self.hover_idx:
                     return
                 self.hover_idx = i
@@ -381,6 +391,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         hits = self.mapDf.sindex.query(pt, predicate="intersects")
         if len(hits) == 0:
             self.hover_county = None
+            self.county_outline.set_segments([])
             if self.annot.get_visible():
                 self.annot.set_visible(False)
                 self.blit_overlay()
@@ -400,6 +411,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
             in_county = (self.filtered["fips"] == fips) & self.filtered["avg_aqi"].notna()
             n = int(in_county.sum())
             self.annot.set_text(f"{title}\n{n:,} fires shown")
+            self.county_outline.set_segments(county_segments(self.mapDf.geometry.iloc[hits[0]]))
         self.annot.xy = (event.xdata, event.ydata)
         self.annot.set_visible(True)
         self.blit_overlay()
@@ -415,6 +427,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
             return
         c = self.choro_canvas
         c.restore_region(self.choro_background)
+        self.choro_ax.draw_artist(self.choro_outline)
         self.choro_ax.draw_artist(self.choro_ring)
         self.choro_ax.draw_artist(self.choro_annot)
         c.blit(c.figure.bbox)
@@ -433,6 +446,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
             if hit.any():
                 i = int(np.where(hit, d2, np.inf).argmin())
                 self.choro_hover_county = None
+                self.choro_outline.set_segments([])
                 if i == self.choro_hover_idx:
                     return
                 self.choro_hover_idx = i
@@ -453,6 +467,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         hits = self.mapDf.sindex.query(pt, predicate="intersects")
         if len(hits) == 0:
             self.choro_hover_county = None
+            self.choro_outline.set_segments([])
             if self.choro_annot.get_visible():
                 self.choro_annot.set_visible(False)
                 self.blit_choro_overlay()
@@ -468,6 +483,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
             self.choro_annot.set_text(f"{self.county_title(county)}\n"
                                       f"Avg AQI: {aqi_text}\n"
                                       f"{n:,} fires shown")
+            self.choro_outline.set_segments(county_segments(self.mapDf.geometry.iloc[hits[0]]))
         self.choro_annot.xy = (event.xdata, event.ydata)
         self.choro_annot.set_visible(True)
         self.blit_choro_overlay()
@@ -494,6 +510,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.hover_county = None
         self.hover_ring.set_offsets(np.empty((0, 2)))
         self.annot.set_visible(False)
+        self.county_outline.set_segments([])
         ###
 
         # swap point positions instead of clearing the axes
@@ -510,8 +527,9 @@ class WildfireWindow(QtWidgets.QMainWindow):
             else:
                 self.choro_plot.set_offsets(self.filtered[["Initial Longitude", "Initial Latitude"]].to_numpy())
                 self.choro_plot.set_sizes(self.filtered["Marker Size"].to_numpy()) 
-                self.choro_canvas.draw_idle()           
-
+                self.draw_counties() # for redraw after change in avg aqi from sliders and stuff
+                self.choro_canvas.draw_idle()          
+                self.choro_outline.set_segments([])
 if __name__ == "__main__":
     app = QtWidgets.QApplication([])
     window = WildfireWindow("./data/fire_clean.parquet", "./data/aqi_clean.parquet")
