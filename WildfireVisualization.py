@@ -36,11 +36,11 @@ def add_avg_aqi(fireDf, aqiDf):
 
     fireDf["fips"] = fireDf["fips"].astype(str).str.zfill(5)
     aqi["fips"] = aqi["fips"].astype(str).str.zfill(5)
-    aqi["Date"] = pd.to_datetime(aqi["Date"])
+    aqi["Date"] = pd.to_datetime(aqi["Date"]).astype("datetime64[us]")
 
     fmt = "%m/%d/%Y %I:%M:%S %p"
-    fireDf["Start"] = pd.to_datetime(fireDf["Fire Discovery Date Time"], format=fmt, errors="coerce").dt.normalize()
-    fireDf["End"] = pd.to_datetime(fireDf["Containment Date Time"], format=fmt, errors="coerce").dt.normalize()
+    fireDf["Start"] = pd.to_datetime(fireDf["Fire Discovery Date Time"], format=fmt, errors="coerce").dt.normalize().astype("datetime64[us]")
+    fireDf["End"] = pd.to_datetime(fireDf["Containment Date Time"], format=fmt, errors="coerce").dt.normalize().astype("datetime64[us]")
     fireDf.loc[fireDf["End"] < fireDf["Start"], "End"] = pd.NaT
 
     # one AQI value per county per day, with running totals per county
