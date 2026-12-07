@@ -20,6 +20,15 @@ from PyQt6.QtWidgets import QGridLayout, QComboBox, QSlider, QLabel, QTableWidge
 
 from geographiclib.geodesic import Geodesic
 
+# shared AQI color set so the bars match. Base Map was inhereting opacity from the bubbles
+AQI_COLORS = ["green", "yellow", "orange", "red", "purple", "maroon"]
+AQI_BOUNDS = [0, 50, 100, 150, 200, 300, 500]
+AQI_CMAP = mcolors.ListedColormap(AQI_COLORS)
+AQI_NORM = mcolors.BoundaryNorm(AQI_BOUNDS, AQI_CMAP.N)
+
+def add_aqi_colorbar(fig, ax, label):
+    sm = mpl.cm.ScalarMappable(norm=AQI_NORM, cmap=AQI_CMAP)
+    return fig.colorbar(sm, ax=ax, label=label, ticks=AQI_BOUNDS)
 
 def normalization(v, minval, maxval):
     v = np.asarray(v, dtype=float)
@@ -86,7 +95,7 @@ STATE_ABBR = { # used in county tooltip
 }
 CAUSE_LABELS = {1: "Natural", 2: "Undetermined", 3: "Human"} # dict for translating fire cause codes
 
-def county_segments(geom): # sused for ease of outlines for county hover tooltip thingy
+def county_segments(geom): # used for ease of outlines for county hover tooltip thingy
     parts = geom.geoms if geom.geom_type == "MultiPolygon" else [geom]
     return [np.asarray(p.exterior.coords) for p in parts]
 
@@ -113,7 +122,7 @@ class WildfireWindow(QtWidgets.QMainWindow):
         #subsets data to at least 1 acre to improve runtime
         #MASSIVELY helps (still slow when slider is around 1)
         self.fireDf = self.fireDf[self.fireDf['Incident Size'] >=1]
-        self.fireDf = self.fireDf.dropna(subset=['avg_aqi'])
+        self.fireDf = self.fireDf.dropna(subset=['avg_aqi']).sort_values('avg_aqi', kind='stable')
 
         self.county_stats = self.fireDf.groupby("fips")["avg_aqi"].agg(["mean", "count"])
 
@@ -176,6 +185,13 @@ class WildfireWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.endbox,                              8, 3, 1, 2)   
         layout.addWidget(self.dateButton,                          8, 5, 1, 1)   
 
+        yr_min = int(self.fireDf["Fire Discovery Date Time"].dt.year.min())
+        yr_max = int(self.fireDf["Fire Discovery Date Time"].dt.year.max())
+        dateNote = QLabel(f"Note: data spans {yr_min} to {yr_max}. "
+                        f"Enter both dates to update the Choropleth tab.")
+        dateNote.setStyleSheet("color: #999; font-style: italic;")
+        layout.addWidget(dateNote, 9, 1, 1, 5)
+
         self.fireSize.valueChanged.connect(self.update_data)
 
         self.dateButton.clicked.connect(self.update_data)
@@ -220,8 +236,26 @@ class WildfireWindow(QtWidgets.QMainWindow):
         # keep a reference so on_choro_click can check whether zoom/pan is active
         self.choro_toolbar = NavigationToolbar(self.choro_canvas, self)
         layout.addWidget(self.choro_toolbar,                         0, 0, 1, 6)
-        layout.addWidget(self.choro_canvas,                          2, 0, 4, 6)
-        layout.addWidget(QLabel('Click a county to view a line plot of AQI values over the date range:'), 1, 2, 1, 1)
+        layout.addWidget(self.choro_canvas,                          1, 0, 1, 6)
+
+        hint = QLabel('👆 Click any county on the map to see a line plot of its AQI over the date range')
+        hint.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        hint.setWordWrap(True)
+        hint.setMinimumHeight(60)
+        hint.setStyleSheet("""
+            background-color: gray;
+            color: black;
+            font-size: 20px;
+            font-weight: bold;
+            padding: 16px;
+            border-radius: 6px;
+        """)
+        hint.setFixedWidth(1100)
+        hint.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed,
+                        QtWidgets.QSizePolicy.Policy.Fixed)
+        layout.addWidget(hint, 2, 0, 1, 6, alignment=QtCore.Qt.AlignmentFlag.AlignCenter)
+        
+        layout.setRowStretch(1, 1)   # the map gets all the spare vertical space
 
         self.county_popups = []
 
@@ -251,17 +285,15 @@ class WildfireWindow(QtWidgets.QMainWindow):
         
         
     def create_plot(self, df):
-        aqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"])
-        
-        aqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], aqi_cmap.N)
-
-
         self.mapDf.plot(ax=self.ax, color="lightgray", edgecolor="black", linewidth=0.5)
-        
-        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.5,
-                                c=df["avg_aqi"], cmap=aqi_cmap, norm=aqi_norm)
-        self.mpl_canvas.figure.colorbar(self.plot, ax=self.ax, label="Avg AQI during fire")
-    
+
+        self.plot = self.ax.scatter(df["Initial Longitude"], df["Initial Latitude"],
+                                    s=df['Marker Size'], alpha=0.5,
+                                    c=df["avg_aqi"], cmap=AQI_CMAP, norm=AQI_NORM)
+        add_aqi_colorbar(self.mpl_canvas.figure, self.ax, "Avg AQI during fire")
+
+        self.ax.set_title("US Wildfires with Acreage and Average AQI During the Fire",
+                        fontsize=12, fontweight="bold")
         self.ax.set_xlim(-170, -50)
         self.ax.set_ylim(15, 75)
         self.ax.xaxis.set_visible(False)
@@ -269,7 +301,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.mpl_canvas.draw()
         #adds legend using legend file from class
         s_norm = df["Marker Size"].to_numpy()
-        size_legend = legend.SizeLegend(df['Incident Size'], s_norm, nstops=4, log_scale=True, ax=self.ax, title="Wildfire Size")
+        size_legend = legend.SizeLegend(df['Incident Size'], s_norm, decade_step=2,
+                                        ax=self.ax, title="Wildfire Size (Acres)")
         self.ax.add_artist(size_legend.size_legend)
         return self.plot
 
@@ -277,8 +310,8 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.county_layer = None
         self.county_range = None
 
-        self.caqi_cmap = mcolors.ListedColormap(["green", "yellow", "orange", "red", "purple", "maroon"] ) 
-        self.caqi_norm = mcolors.BoundaryNorm([0, 50, 100, 150, 200, 300, 500], self.caqi_cmap.N)
+        self.caqi_cmap = AQI_CMAP
+        self.caqi_norm = AQI_NORM
 
         self.mapDf.plot(ax=self.choro_ax, color="lightgray", edgecolor="black", linewidth=0.5)
         self.choro_ax.set_xlim(-170, -50)
@@ -286,12 +319,15 @@ class WildfireWindow(QtWidgets.QMainWindow):
         self.choro_ax.xaxis.set_visible(False)
         self.choro_ax.yaxis.set_visible(False)
 
-        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.75, c='blue', zorder=10)
-        self.choro_canvas.figure.colorbar(
-            mpl.cm.ScalarMappable(norm=self.caqi_norm, cmap=self.caqi_cmap),
-            ax=self.choro_ax, label="Avg AQI over date range")
-        s_norm = df["Marker Size"].to_numpy()
-        size_legend = legend.SizeLegend(df['Incident Size'], s_norm, nstops=4, log_scale=True, ax=self.choro_ax, title="Wildfire Size")
+        self.choro_plot = self.choro_ax.scatter(df["Initial Longitude"], df["Initial Latitude"], s=df['Marker Size'], alpha=0.6, c='blue', zorder=10)
+        add_aqi_colorbar(self.choro_canvas.figure, self.choro_ax, "Avg AQI over selected date range")
+        self.choro_ax.set_title("US Wildfires and Average AQI by County",
+                                fontsize=12, fontweight="bold")
+        s_norm = self.fireDf["Marker Size"].to_numpy()
+        size_legend = legend.SizeLegend(self.fireDf['Incident Size'], s_norm, decade_step=2,
+                                        ax=self.choro_ax, title="Wildfire Size (Acres)")
+        size_legend.size_legend.set_zorder(11)
+        size_legend.size_legend.get_frame().set_alpha(0.8)
         self.choro_ax.add_artist(size_legend.size_legend)
         self.draw_counties()
 

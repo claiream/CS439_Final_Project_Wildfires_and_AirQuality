@@ -15,9 +15,9 @@ def n_orders(sorted_vals):
     return math.log10(min_), math.log10(max_)
 
 class SizeLegend:
-    def __init__(self, values, sizes, nstops=4, log_scale=True, verbose=False, 
-                 shape='o', spacing=0.5, ax=None, facecolor='white',
-                 edgecolor='black', title=None):
+    def __init__(self, values, sizes, decade_step=1, nstops=None, log_scale=True,
+             verbose=False, shape='o', spacing=0.5, ax=None,
+             facecolor='white', edgecolor='black', title=None):
         self.verbose = verbose
         self.shape = shape
         self.spacing = spacing
@@ -25,50 +25,44 @@ class SizeLegend:
         self.facecolor = facecolor
         self.edgecolor = edgecolor
         self.title = title
-        self.values = values
-        self.sizes = sizes
-        self.nstops = nstops
-        self.log_scale = log_scale
-        self.uvals, self.unique_indices = np.unique(values, return_index=True)
-        print(self.unique_indices)
-        print(self.uvals)
-        self.usizes = [ sizes[i] for i in self.unique_indices]
 
-        self.all_vals = np.array([self.uvals, self.usizes]).transpose()
-        self.all_vals = np.sort(self.all_vals, axis=0)
+        # plain arrays, so a filtered pandas Series can't cause label/position mix-ups
+        values = np.asarray(values, dtype=float)
+        sizes = np.asarray(sizes, dtype=float)
+        ok = np.isfinite(values) & np.isfinite(sizes) & (values > 0)
+        self.uvals, idx = np.unique(values[ok], return_index=True)
+        self.usizes = sizes[ok][idx]
 
-        if self.verbose:
-            print(f'unique sorted values are\n{self.uvals}')
-            print(f'corresponding sizes are\n{self.usizes}')
-        self.val_to_size = make_interp_spline(self.all_vals[:, 0], self.all_vals[:, 1])
-        self.min_order, self.max_order = n_orders(self.all_vals[:, 0])
-        if self.verbose:
-            print(f'order range: {self.min_order} to {self.max_order}')
+        # same shape as normalization(): size is linear in log1p(acres)
+        self.val_to_size = lambda x: np.interp(np.log1p(x),
+                                            np.log1p(self.uvals), self.usizes)
 
-        if not log_scale:
-            self.stops = np.linspace(self.all_vals[0, 0], self.all_vals[-1, 0], nstops)
+        # round stops: powers of 10 that fall inside the data range
+        lo = math.ceil(math.log10(self.uvals[0]))
+        hi = math.floor(math.log10(self.uvals[-1]))
+        self.stops = 10.0 ** np.arange(lo, hi + 1, decade_step)
+
+        if len(self.stops) < 2:   # data spans less than one power of 10: use the endpoints
+            self.stops = np.unique([self.uvals[0], self.uvals[-1]])
+
+        # always include the exact largest fire as the final stop
+        top = self.uvals[-1]
+        if top > self.stops[-1] * 1.5:
+            self.stops = np.append(self.stops, top)
         else:
-            orders = np.linspace(self.min_order, self.max_order, nstops)
-            self.stops = np.power(10, orders)
+            self.stops[-1] = top   # too close to the last round stop: replace it
 
         self.size_stops = self.val_to_size(self.stops)
+
         if self.verbose:
-            print(f'value stops: {self.stops}')
+            print(f'stops: {self.stops}')
             print(f'size stops: {self.size_stops}')
 
         self.make_size_labels()
         self.make_size_legend()
 
     def make_size_labels(self):
-        self.labels = []
-        if self.verbose: print(f'size_text: stops are {self.stops}')
-        if self.min_order >= 0 and self.max_order <= 4:
-            self.labels= [ f'{s}' for s in self.stops ]
-            for i, l in enumerate(self.labels):
-                if len(l) > 4:
-                    self.labels[i] = f'{self.stops[i]:.1f}'
-        else:
-            self.labels = [ f'{s:.1e}' for s in self.stops ]
+        self.labels = [f'{s:,.0f}' for s in self.stops]
         return self.labels
 
     def make_size_legend(self):
@@ -80,7 +74,7 @@ class SizeLegend:
         heights = np.sqrt(self.size_stops)
         if self.verbose: print(f'maxsize = {heights}')
         # spacing will be multiplied by fontsize = 10
-        dist = 0.5*(heights[-2] + heights[-1])
+        dist = heights[-1] if len(heights) < 2 else 0.5 * (heights[-2] + heights[-1])
         if self.verbose: print(f'distance is {dist}')
         spacing = 0.8*(dist)/10
 
