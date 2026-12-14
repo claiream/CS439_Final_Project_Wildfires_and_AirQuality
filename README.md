@@ -9,7 +9,7 @@ Repository: https://github.com/claiream/CS439_Final_Project_Wildfires_and_AirQua
 
 ## Setup
 
-Requires Python 3.12 or newer.
+Requires Python 3.12 or newer.(Tested with 3.14.7)
 
 ```bash
 git clone https://github.com/claiream/CS439_Final_Project_Wildfires_and_AirQuality.git
